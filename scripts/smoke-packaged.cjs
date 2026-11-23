@@ -14,7 +14,8 @@ function findPackagedApp(dist, platform = process.platform, arch = process.arch)
   return binary;
 }
 
-function runPackagedSmoke(binary, args = ['--smoke-test'], timeoutMs = 30_000) {
+// The full desktop suite includes real-time animation waits after Electron startup.
+function runPackagedSmoke(binary, args = ['--smoke-test'], timeoutMs = 90_000) {
   return new Promise((resolve, reject) => {
     const child = spawn(binary, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let output = '', exited = false, done = false;
