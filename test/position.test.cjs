@@ -1,6 +1,14 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { SIZE, clampPosition, validPosition, DesktopMotion, WALK_SPEED } = require('../src/position.cjs');
+const { SIZE, clampPosition, validPosition, intersectRect, cornerRoamingArea, insideRoamingArea, DesktopMotion, WALK_SPEED } = require('../src/position.cjs');
+
+test('跨屏窗口按物理显示器拆分，负坐标和相接边缘不产生虚假覆盖',()=>{
+  const window={x:-200,y:50,width:500,height:400};
+  assert.deepEqual(intersectRect(window,{x:-1920,y:0,width:1920,height:1080}),{x:-200,y:50,width:200,height:400});
+  assert.deepEqual(intersectRect(window,{x:0,y:0,width:2880,height:1800}),{x:0,y:50,width:300,height:400});
+  assert.equal(intersectRect(window,{x:300,y:0,width:100,height:100}),null);
+  assert.equal(intersectRect(window,{x:0,y:450,width:100,height:100}),null);
+});
 
 test('屏幕拔出后恢复到可见区域，支持负坐标副屏', () => {
   const area = { x: -1920, y: -100, width: 1920, height: 1080 };
@@ -14,6 +22,71 @@ test('屏幕小于窗口时仍保留左上角可见', () => {
 test('损坏的位置数据不用于窗口坐标', () => {
   for (const value of [null, {}, { x: '1', y: 2 }, { x: Infinity, y: 0 }, { x: 1e20, y: 0 }, { x: 1.5, y: 0 }]) assert.equal(validPosition(value), false);
   assert.equal(validPosition({ x: -100, y: 0 }), true);
+});
+
+test('左右角落各留边距并只走小范围，整只角色不穿过屏幕中线', () => {
+  const area = { x: 100, y: 20, width: 1440, height: 900 };
+  const left = cornerRoamingArea({ x: 120 }, area);
+  const right = cornerRoamingArea({ x: 1300 }, area);
+  assert.deepEqual(left, { x: 116, width: SIZE.width + 88 });
+  assert.deepEqual(right, { x: 100 + 1440 - SIZE.width - 16 - 88, width: SIZE.width + 88 });
+  assert.ok(left.x + left.width <= area.x + area.width / 2);
+  assert.ok(right.x >= area.x + area.width / 2);
+  assert.deepEqual(cornerRoamingArea({ x: area.x + (area.width - SIZE.width) / 2 }, area), left);
+  for (const lane of [left, right]) {
+    const m = new DesktopMotion(lane.x + 44, 1);
+    let turned = false;
+    for (let i = 0; i < 1200; i++) {
+      const s = m.step(1/60, true, lane);
+      assert.ok(s.x >= lane.x && s.x <= lane.x + 88);
+      turned ||= s.turning;
+    }
+    assert.ok(turned);
+  }
+});
+
+test('角落范围使用副屏负坐标和传入的窗口尺寸', () => {
+  const area = { x: -1920, y: -100, width: 1920, height: 1080 };
+  assert.deepEqual(cornerRoamingArea({ x: -1900 }, area), { x: -1904, width: 296 });
+  assert.deepEqual(cornerRoamingArea({ x: -220 }, area), { x: -312, width: 296 });
+  assert.deepEqual(cornerRoamingArea({ x: -1900 }, area, { width: 100, height: 100 }), { x: -1904, width: 188 });
+});
+
+test('窄屏收起边距及行走距离，极小屏遵循位置钳制约定', () => {
+  for (const width of [0, 100, SIZE.width, 400, 416, 420, 440, 448]) {
+    const area = { x: -300, y: 20, width, height: 100 };
+    for (const x of [-1000, 1000]) {
+      const lane = cornerRoamingArea({ x }, area);
+      assert.equal(lane.width, SIZE.width);
+      assert.ok(lane.x >= area.x && lane.x <= area.x + Math.max(0, width - SIZE.width));
+      assert.deepEqual(clampPosition({ x: lane.x, y: 999 }, area), { x: lane.x, y: area.y });
+      const m = new DesktopMotion(lane.x, 1);
+      assert.equal(m.step(.05, true, lane).speed, 0);
+      if (width >= SIZE.width * 2) {
+        if (x < area.x) assert.ok(lane.x + SIZE.width <= area.x + width / 2);
+        else assert.ok(lane.x >= area.x + width / 2);
+      }
+    }
+  }
+  const area = { x: 10, y: 20, width: 501, height: 600 };
+  for (const x of [0, 1000]) {
+    const lane = cornerRoamingArea({ x }, area);
+    assert.ok(Number.isInteger(lane.x) && Number.isInteger(lane.width));
+    assert.ok(lane.width - SIZE.width > 0 && lane.width - SIZE.width <= 88);
+    const max = lane.x + lane.width - SIZE.width;
+    assert.equal(clampPosition({ x: lane.x, y: 20 }, area).x, lane.x);
+    assert.equal(clampPosition({ x: max, y: 20 }, area).x, max);
+  }
+});
+
+test('放下位置按横向角落范围判断，允许两像素边界误差', () => {
+  const lane = { x: -312, width: 296 };
+  for (const x of [-314, -312, -250, -224, -222]) assert.equal(insideRoamingArea({ x, y: 999 }, lane), true);
+  for (const x of [-314.1, -221.9, 0, NaN, Infinity, '0']) assert.equal(insideRoamingArea({ x }, lane), false);
+  assert.equal(insideRoamingArea(null, lane), false);
+  assert.equal(insideRoamingArea({ x: 90 }, { x: 0, width: 188 }, { width: 100 }), true);
+  assert.equal(insideRoamingArea({ x: 91 }, { x: 0, width: 188 }, { width: 100 }), false);
+  assert.equal(insideRoamingArea({ x: 12 }, { x: 10, width: 100 }), true);
 });
 
 test('连续起步和刹停，保留小数位移补偿，步态距离与位移一致', () => {

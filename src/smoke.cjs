@@ -3,13 +3,26 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { SIZE } = require('./position.cjs');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-module.exports = async ({ win, app, action, change, settings, hidePet, showPet, motion, screen, setReducedMotion }) => {
+module.exports = async ({ win, app, action, change, settings, hidePet, showPet, motion, screen, setReducedMotion, getPassthrough, setCursorPoint,
+  setProtectedRects, getAutoHidden, getYielding }) => {
   const evaluate = code => win.webContents.executeJavaScript(code);
   const snapshot = () => evaluate('window.petDiagnostics.snapshot()');
   const media = async reduce => {
     await setReducedMotion(reduce);
     for (let i = 0; i < 20 && (await snapshot()).reduced !== reduce; i++) await delay(50);
     assert.equal((await snapshot()).reduced, reduce, 'Reduced motion media must update');
+  };
+  const waitForFrames = async (frames, reason) => {
+    for (let i = 0; i < 20 && (await snapshot()).frames <= frames; i++) await delay(100);
+    assert.ok((await snapshot()).frames > frames, `${reason}: ${JSON.stringify(await snapshot())}`);
+  };
+  const showForCheck = async () => {
+    showPet();
+    // macOS showInactive can remain occluded by a running preview in another Space.
+    if (process.platform === 'darwin') app.show();
+    win.show();
+    for (let i = 0; i < 20 && (!win.isVisible() || !(await snapshot()).visible); i++) await delay(100);
+    assert.ok(win.isVisible() && (await snapshot()).visible, 'Smoke window must be visible');
   };
   try {
     for (let i = 0; i < 150; i++) {
@@ -22,15 +35,50 @@ module.exports = async ({ win, app, action, change, settings, hidePet, showPet, 
     console.log('Smoke environment:', JSON.stringify({ platform: process.platform, initial: await snapshot(),
       visible: win.isVisible(), minimized: win.isMinimized(),
       visibility: await evaluate('document.visibilityState') }));
+    await showForCheck();
+    if (process.platform === 'darwin') {
+      // Cocoa can emit hide for occlusion even though the user did not hide the app.
+      win.emit('hide'); await delay(100);
+      assert.equal((await snapshot()).visible, true, 'Occlusion must not become an explicit pet hide');
+    }
     // CI desktops can disable animation at OS level. Exercise both preferences explicitly.
     await media(false);
     const first = await snapshot(); assert.equal(first.sheets, 6);
+    assert.equal(settings.roaming,false,'Default companion mode must stay in place');
+    assert.equal(win.getOpacity(),1,'Quiet companion must remain visible when there is no protected window');
+    action('idle');const quietPosition=win.getPosition();await delay(1600);
+    assert.deepEqual(win.getPosition(),quietPosition,'Default idle must not start walking after a short pause');
+    assert.equal((await snapshot()).renderState,'idle');
+    await evaluate("document.querySelector('#pet').click()");
+    for(let i=0;i<60&&(await snapshot()).state!=='idle';i++)await delay(100);
+    assert.equal((await snapshot()).state,'idle','A click response must return to quiet idle');
+    await delay(400);assert.deepEqual(win.getPosition(),quietPosition);
+    assert.notEqual((await snapshot()).renderState,'walk','Stationary companion must not keep stepping in place');
     assert.deepEqual(win.getSize(), [SIZE.width, SIZE.height]);
     assert.deepEqual(await evaluate(`(() => {
       const rect = document.querySelector('#pet').getBoundingClientRect();
       return [rect.width, rect.height];
     })()`), [192, 208]);
     assert.deepEqual(first.cells, { base: 1, walk: 8, expressions: 8, activities: 12, gong: 4, skullStaff: 4 });
+    const pointerAt = async opaque => {
+      const point = await evaluate(`(() => {
+      const c=document.querySelector('#sprite'),r=c.getBoundingClientRect();
+      let x=r.left+.2,y=r.top+.2;
+      if (${opaque}) {
+        x=Math.round(r.left+r.width/2);y=Math.round(r.top+r.height/2);
+        const px=Math.floor((x-r.left)*c.width/r.width),py=Math.floor((y-r.top)*c.height/r.height);
+        if(c.getContext('2d').getImageData(px,py,1,1).data[3]<128)throw new Error('Expected solid torso pixel');
+      }
+      return {x,y};
+      })()`);
+      const bounds=win.getContentBounds();
+      setCursorPoint({x:bounds.x+point.x,y:bounds.y+point.y});
+    };
+    change({paused:true}); await pointerAt(false); await delay(60);
+    assert.equal(getPassthrough(),true,'Transparent canvas space must let native mouse input pass');
+    await pointerAt(true); await delay(60);
+    assert.equal(getPassthrough(),false,'Opaque character pixels must remain interactive');
+    change({paused:false});
     const shape = await evaluate(`(async () => {
       const { SpritePlayer } = await import('./sprites.mjs');
       const probe = document.createElement('canvas'); probe.style.width = '192px';
@@ -65,10 +113,82 @@ module.exports = async ({ win, app, action, change, settings, hidePet, showPet, 
     assert.ok(shape.originalLegs.every(alpha => alpha > 128));
     assert.equal(shape.wings, 2); assert.ok(shape.wingPixelsChanged > 0);
     assert.equal(shape.protectedPixelsChanged, 0);
+    const comparison = await evaluate(`(async () => {
+      const { SpritePlayer } = await import('./sprites.mjs');
+      const probe = document.createElement('canvas'); probe.style.width = '192px';
+      probe.style.position = 'absolute'; probe.style.left = '-1000px'; document.body.appendChild(probe);
+      const p = new SpritePlayer(probe); await p.load();
+      const check = document.createElement('canvas'); check.width = 240; check.height = 260;
+      const ctx = check.getContext('2d', { willReadFrequently: true });
+      const render = (movementStyle, clock, phase) => {
+        p.lastKey = null; p.lastSample = null; p.transition = null;
+        p.draw('walk', clock, clock, 1, false, { movementStyle, phase, strength: 1, offsetX: 0 });
+        ctx.clearRect(0, 0, 240, 260); ctx.drawImage(probe, 0, 0, 240, 260);
+        return ctx.getImageData(0, 0, 240, 260).data;
+      };
+      const difference = (a, b) => {
+        let changed = 0, headChanged = 0, centerChanged = 0; const centerPixels = [];
+        for (let y = 0; y < 260; y++) for (let x = 0; x < 240; x++) {
+          const i = (y * 240 + x) * 4;
+          if (![0,1,2,3].some(c => a[i+c] !== b[i+c])) continue;
+          changed++; if (y < 210) headChanged++;
+          // The wing's antialiased inner edge reaches x=100; protect the leg/garment interior.
+          if (x >= 102 && x <= 138) { centerChanged++; if (centerPixels.length < 8) centerPixels.push([x,y]); }
+        }
+        return { changed, headChanged, centerChanged, centerPixels };
+      };
+      const a = render('wings', 0, 0), aNext = render('wings', .9, Math.PI);
+      const b = render('legs', 0, 0), bNext = render('legs', 0, Math.PI);
+      const result = { wings: difference(a, aNext), legs: difference(b, bNext), styles: difference(a, b) };
+      probe.remove(); return result;
+    })()`);
+    console.log('Movement comparison pixels:', JSON.stringify(comparison));
+    assert.ok(comparison.wings.changed > 0); assert.equal(comparison.wings.headChanged, 0);
+    assert.equal(comparison.wings.centerChanged, 0);
+    assert.ok(comparison.legs.changed > 0); assert.equal(comparison.legs.headChanged, 0);
+    assert.ok(comparison.styles.changed > 0); assert.equal(comparison.styles.headChanged, 0);
+    await require('./animation-smoke.cjs')({win,captureDir: path.join(app.getPath('temp'),'evan-motion-smoke')});
     await delay(300); assert.ok((await snapshot()).frames > first.frames,
       `Animation did not advance: ${JSON.stringify(await snapshot())}`);
     assert.equal(await evaluate('typeof require'), 'undefined'); assert.ok(win.isAlwaysOnTop());
     const captureDir = path.join(app.getPath('temp'), 'evan-motion-smoke'); fs.mkdirSync(captureDir, { recursive: true });
+    const grab = await evaluate(`(async () => {
+      const { SpritePlayer } = await import('./sprites.mjs');
+      const probe = document.createElement('canvas'); probe.style.width='192px'; document.body.appendChild(probe);
+      const player = new SpritePlayer(probe); await player.load();
+      const clean = player.sheets.get('activities').image.getContext('2d');
+      const raw = new Image(); raw.src='../assets/characters/evan/motion-v1/activities.png'; await raw.decode();
+      const canvas=document.createElement('canvas'); canvas.width=raw.width; canvas.height=raw.height;
+      const original=canvas.getContext('2d',{willReadFrequently:true}); original.drawImage(raw,0,0);
+      const pixel=(ctx,x,y)=>[...ctx.getImageData(x,y,1,1).data];
+      const filled=[[165,996],[209,1010]].map(([x,y])=>pixel(clean,x,y));
+      const preserved=[[161,1020],[195,1040],[185,1005],[221,1000]].map(([x,y])=>({
+        before:pixel(original,x,y),after:pixel(clean,x,y)
+      }));
+      const a=original.getImageData(0,724,362,362).data,b=clean.getImageData(0,724,362,362).data;
+      let outsideChanges=0,alphaChanges=0;
+      for(let y=0;y<362;y++)for(let x=0;x<362;x++) {
+        const index=(y*362+x)*4;
+        if(a[index+3]!==b[index+3])alphaChanges++;
+        if(x>=155&&x<=221&&y+724>=985&&y+724<=1029)continue;
+        if([0,1,2,3].some(c=>a[index+c]!==b[index+c]))outsideChanges++;
+      }
+      canvas.width=362;canvas.height=362;canvas.getContext('2d').drawImage(player.sheets.get('activities').image,0,724,362,362,0,0,362,362);
+      const png=canvas.toDataURL('image/png').split(',')[1];probe.remove();
+      return {filled,preserved,outsideChanges,alphaChanges,png};
+    })()`);
+    for(const [r,g,b,alpha] of grab.filled) {
+      assert.ok(alpha>=250 && Math.max(r,g,b)<90,'Both grab triangles must be covered with opaque dark cloth');
+    }
+    for(const sample of grab.preserved) assert.deepEqual(sample.after,sample.before,'Keep original legs and patterned clothing');
+    assert.equal(grab.alphaChanges,0,'Cloth repair must preserve the original silhouette and edge alpha');
+    assert.equal(grab.outsideChanges,0,'Grab cleanup must preserve the rest of the original pose');
+    if(process.argv.includes('--record-walk-grab-v17')) {
+      const destination=path.resolve('output/walk-grab-v17');fs.mkdirSync(destination,{recursive:true});
+      fs.writeFileSync(path.join(destination,'grab-cloth.png'),Buffer.from(grab.png,'base64'));
+    }
+    console.log('Grab cloth:',JSON.stringify({filled:grab.filled,outsideChanges:grab.outsideChanges,alphaChanges:grab.alphaChanges}));
+    await require('./layered-v8-smoke.cjs')({ win, app, captureDir });
     for (const name of first.clips) {
       action(name); await delay(180); assert.equal((await snapshot()).state, name);
       fs.writeFileSync(path.join(captureDir, `${name}.png`), (await win.webContents.capturePage()).toPNG());
@@ -78,36 +198,61 @@ module.exports = async ({ win, app, action, change, settings, hidePet, showPet, 
     assert.equal(await evaluate("document.querySelector('#bubble').hidden"), false);
     change({ paused: true }); await delay(100); const paused = await snapshot(); await delay(200);
     assert.equal((await snapshot()).frames, paused.frames);
-    change({ paused: false }); await delay(150); assert.ok((await snapshot()).frames > paused.frames);
+    change({ paused: false }); await waitForFrames(paused.frames, 'Animation did not resume after pause');
     hidePet(); await delay(100); const hidden = await snapshot(); await delay(200);
     assert.equal((await snapshot()).visible, false);
-    assert.equal((await snapshot()).clock, hidden.clock); showPet(); await delay(150);
-    change({ resting: true }); await delay(2800); assert.equal((await snapshot()).state, 'sleep');
-    change({ resting: false }); action('walk'); const before = win.getPosition(); await delay(650);
+    assert.equal((await snapshot()).clock, hidden.clock); await showForCheck();
+    change({ resting: true });
+    for(let i=0;i<80&&(await snapshot()).state!=='sleep';i++) await delay(100);
+    assert.equal((await snapshot()).state,'sleep',`Rest did not advance: ${JSON.stringify(await snapshot())}`);
+    change({ resting: false });
+    const [startX,startY]=win.getPosition();motion.reset({x:startX,y:startY});motion.random=()=>.25;
+    action('walk'); const before = win.getPosition(); await delay(1000);
     const after = win.getPosition();
-    if (!(await snapshot()).reduced) assert.notEqual(after[0], before[0]);
+    if (!(await snapshot()).reduced) assert.notDeepEqual(after, before);
     change({ roaming: false }); await delay(100); const stationary = win.getPosition(); await delay(250);
     assert.deepEqual(win.getPosition(), stationary);
     change({ roaming: true }); action('idle');
     // Sample real native movement and fractional compensation while the renderer owns the frame clock.
     action('walk'); await delay(650);
+    await evaluate('window.petDiagnostics.resetTiming()');
     const samples = await evaluate(`new Promise(resolve => {
       const samples = []; const sample = () => {
         samples.push(window.petDiagnostics.snapshot());
-        if (samples.length === 60) resolve(samples); else requestAnimationFrame(sample);
+        if (samples.length === 240) resolve(samples); else requestAnimationFrame(sample);
       }; requestAnimationFrame(sample);
     })`);
+    assert.ok(samples.some(s=>Math.abs(s.motion.y-samples[0].motion.y)>.1),'Free roaming must move vertically too');
     assert.ok(samples.some(s => Math.abs(s.motion.offsetX) > .01));
     for (let i = 1; i < samples.length; i++) {
-      assert.ok(Math.abs(samples[i].motion.x - samples[i-1].motion.x) <= 2.41);
+      const dx=samples[i].motion.x-samples[i-1].motion.x;
+      if(Math.abs(dx)>.1&&samples[i].renderState==='walk')assert.equal(samples[i].renderFacing,Math.sign(dx));
+      assert.ok(Math.hypot(samples[i].motion.x-samples[i-1].motion.x,samples[i].motion.y-samples[i-1].motion.y)<=2.41);
       assert.ok(Math.abs(samples[i].motion.offsetX) <= .5);
+      assert.ok(Math.abs(samples[i].motion.offsetY) <= .5);
     }
-    win.webContents.sendInputEvent({ type: 'mouseDown', x: 130, y: 180, button: 'left', clickCount: 1 });
+    const mouseInput = (type,x,y,buttons) => win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {
+      type,x,y,button:'left',buttons,clickCount:1
+    });
+    action('walk');
+    for(let i=0;i<20&&(await snapshot()).motion.speed<=.5;i++)await delay(30);
+    assert.ok((await snapshot()).motion.speed>.5,'Pickup check must interrupt a moving pet');
+    await mouseInput('mousePressed',130,180,1);
     await delay(150); const heldPosition = win.getPosition();
     assert.equal((await snapshot()).motion.speed, 0); assert.equal((await snapshot()).motion.offsetX, 0);
     await delay(150); assert.deepEqual(win.getPosition(), heldPosition);
-    win.webContents.sendInputEvent({ type: 'mouseUp', x: 130, y: 180, button: 'left', clickCount: 1 });
-    await delay(100); action('walk'); await delay(150);
+    await mouseInput('mouseMoved',147,189,1);
+    for(let i=0;i<20&&(await snapshot()).renderState!=='dragged';i++)await delay(30);
+    assert.equal((await snapshot()).renderState,'dragged','A held pointer crossing the drag threshold must use the grab pose');
+    for(let i=0;i<20&&(await snapshot()).grabAmount<1;i++)await delay(30);
+    assert.equal((await snapshot()).grabAmount,1,'Holding the pointer must complete the pickup');
+    fs.writeFileSync(path.join(captureDir,'grabbed-live.png'),(await win.webContents.capturePage()).toPNG());
+    await mouseInput('mouseReleased',147,189,0);
+    for(let i=0;i<20&&(await snapshot()).grabAmount>0;i++)await delay(30);
+    const released = await snapshot();
+    assert.equal(released.grabAmount,0,'Released pet must settle at its standing height');
+    assert.equal(released.renderState,'idle');
+    action('walk'); await delay(150);
     change({ paused: true }); await delay(100);
     const frozen = await evaluate("document.querySelector('#sprite').toDataURL()");
     const frozenPosition = win.getPosition(); await delay(200);
@@ -115,17 +260,145 @@ module.exports = async ({ win, app, action, change, settings, hidePet, showPet, 
     assert.deepEqual(win.getPosition(), frozenPosition);
     change({ paused: false });
     const area = screen.getDisplayMatching(win.getBounds()).workArea;
+    for(const sample of samples) {
+      assert.ok(sample.motion.x>=area.x-.5&&sample.motion.x<=area.x+area.width-SIZE.width+.5&&
+        sample.motion.y>=area.y-.5&&sample.motion.y<=area.y+area.height-SIZE.height+.5,
+        'Two-dimensional roaming must stay on the current display');
+    }
     win.setPosition(area.x + Math.max(0, area.width - SIZE.width) - 1, win.getPosition()[1]);
-    motion.direction = 1; motion.reset(win.getPosition()[0]); action('walk');
+    motion.direction = 1; motion.reset({x:win.getPosition()[0],y:win.getPosition()[1]}); action('walk');
     await delay(200); change({ roaming: false, resting: true }); await delay(100);
     assert.equal((await snapshot()).motion.turning, false);
     assert.notEqual((await snapshot()).renderState, 'walk');
     change({ roaming: true, resting: false });
     win.setPosition(area.x + Math.max(0, area.width - SIZE.width) - 1, win.getPosition()[1]);
-    motion.direction = 1; motion.reset(win.getPosition()[0]); action('walk');
+    motion.direction = 1; motion.reset({x:win.getPosition()[0],y:win.getPosition()[1]}); action('walk');
     await delay(1000); assert.equal((await snapshot()).motion.direction, -1);
     assert.ok(win.getPosition()[0] <= area.x + area.width - SIZE.width);
-    console.log('Movement timing:', JSON.stringify({ frameP95Ms: samples.at(-1).frameP95Ms, renderP95Ms: samples.at(-1).renderP95Ms }));
+    if(area.width>SIZE.width*2) {
+      setProtectedRects([area]); await delay(100);
+      assert.equal(getAutoHidden(),true);assert.equal(win.getOpacity(),0);assert.equal(getPassthrough(),true);
+      await evaluate('window.evan.setPassthrough(false)');await delay(50);
+      assert.equal(getPassthrough(),true,'Protected content must stay clickable regardless of renderer hover');
+      await evaluate('window.evan.dragStart()'); await delay(40);
+      assert.equal(win.getOpacity(),1);assert.equal(getPassthrough(),false,'Dragging must remain interactive');
+      await evaluate('window.evan.dragEnd()');await delay(40);
+      assert.equal(win.getOpacity(),0,'An ordinary click must not exempt the reading window');
+      assert.equal(getPassthrough(),true);
+      showPet();await delay(40);
+      assert.equal(win.getOpacity(),0,'Tray show must not force the pet over a full reading window');
+      win.emit('blur');assert.equal(win.getOpacity(),0,'Returning to typing must never extend a forced reveal');
+      await evaluate('window.evan.dragStart()');await delay(40);
+      const dropped=[Math.round(area.x+(area.width-SIZE.width)/2),win.getPosition()[1]];
+      win.setPosition(...dropped); await evaluate('window.evan.dragEnd()'); await delay(100);
+      assert.equal(settings.roaming,true,'A manual drop must preserve the free-roaming preference');
+      assert.equal(win.getOpacity(),0,'Dropping the pet must restore content protection immediately');
+      setProtectedRects([area]); await delay(50);const fullScreenPosition=win.getPosition();await delay(200);
+      assert.deepEqual(win.getPosition(),fullScreenPosition,'No free space must pause movement');
+      assert.equal(win.getOpacity(),0,'A full reading window must remain unobscured');
+      setProtectedRects([]);action('walk');await delay(1000);
+      assert.equal(win.getOpacity(),1);assert.notDeepEqual(win.getPosition(),fullScreenPosition);
+      change({roaming:false,paused:true});
+      const point={x:Math.round(area.x+(area.width-SIZE.width)/2),y:Math.round(area.y+(area.height-SIZE.height)/2)};
+      win.setPosition(point.x,point.y);motion.reset(point);
+      const reading={x:point.x+SIZE.width-20,y:point.y+80,width:60,height:80};
+      setProtectedRects([reading]);assert.equal(win.getOpacity(),0);
+      assert.equal(getYielding(),false,'Pause must still prevent automatic movement');
+      change({paused:false});action('idle');
+      for(let i=0;i<20&&!getYielding();i++)await delay(50);
+      assert.equal(win.getOpacity(),1,'A reachable exit must keep the pet visible');
+      assert.equal(getYielding(),true);assert.equal(getPassthrough(),true);
+      assert.equal(settings.roaming,false);assert.equal(settings.manualWalking,false);
+      await evaluate('window.evan.setPassthrough(false)');await delay(50);
+      assert.equal(getPassthrough(),true,'Walking out must not intercept typing or clicks');
+      for(let i=0;i<20&&(await snapshot()).renderState!=='walk';i++)await delay(50);
+      assert.equal((await snapshot()).renderState,'walk','Quiet idle must use the walking pose while yielding');
+      for(let i=0;i<80&&getYielding();i++){
+        assert.equal(win.getOpacity(),1,'No disappearing during a reachable retreat');await delay(100);
+      }
+      assert.equal(getYielding(),false);assert.equal(getAutoHidden(),false);
+      const b=win.getBounds();
+      assert.ok(b.x+b.width<=reading.x||b.x>=reading.x+reading.width||b.y+b.height<=reading.y||b.y>=reading.y+reading.height);
+      const settled=win.getPosition();await delay(700);
+      assert.deepEqual(win.getPosition(),settled,'After yielding the default companion must stay put');
+      assert.equal((await snapshot()).motion.speed,0);assert.notEqual((await snapshot()).renderState,'walk');
+      assert.equal(settings.roaming,false);assert.equal(settings.manualWalking,false);
+      change({paused:true});win.setPosition(point.x,point.y);motion.reset(point);
+      setProtectedRects([reading]);change({paused:false});action('idle');await delay(150);
+      const [retargetX,retargetY]=win.getPosition();
+      const nextReading={x:retargetX-50,y:retargetY+80,width:60,height:80};
+      setProtectedRects([nextReading]);assert.equal(getYielding(),true);assert.equal(win.getOpacity(),1);
+      await delay(250);assert.ok(win.getPosition()[0]>retargetX,'A second window must recompute the exit from the current position');
+      setProtectedRects([]);
+      const interrupted=win.getPosition();assert.equal(getYielding(),false);await delay(600);
+      assert.deepEqual(win.getPosition(),interrupted,'A window moved away must cancel the old escape route');
+      change({paused:true});win.setPosition(point.x,point.y);motion.reset(point);
+      const lowerReading={x:point.x+70,y:point.y+SIZE.height-20,width:60,height:60};
+      setProtectedRects([lowerReading]);change({paused:false});action('idle');
+      for(let i=0;i<20&&!getYielding();i++)await delay(50);
+      assert.equal(getYielding(),true);assert.equal(win.getOpacity(),1);
+      for(let i=0;i<80&&getYielding();i++)await delay(100);
+      assert.equal(getYielding(),false,'Vertical retreat must finish instead of wandering');
+      const vertical=win.getPosition();assert.ok(vertical[1]<point.y-20);assert.ok(Math.abs(vertical[0]-point.x)<=2);
+      await delay(600);assert.deepEqual(win.getPosition(),vertical);
+      setProtectedRects([]);await media(true);
+      const [reduceX,reduceY]=win.getPosition();
+      const reduceReading={x:reduceX+SIZE.width-20,y:reduceY+80,width:60,height:80};
+      setProtectedRects([reduceReading]);await delay(100);
+      assert.equal(getYielding(),false);assert.equal(win.getOpacity(),0,'Reduced motion must not leave a static pet covering content');
+      const reducedPlace=win.getPosition();await delay(200);assert.deepEqual(win.getPosition(),reducedPlace);
+      await media(false);for(let i=0;i<20&&!getYielding();i++)await delay(50);
+      assert.equal(getYielding(),true,'Normal animation must restore visible yielding');assert.equal(win.getOpacity(),1);
+      setProtectedRects([]);
+    }
+    console.log('Movement timing:', JSON.stringify({ frameP95Ms: samples.at(-1).frameP95Ms, renderP95Ms: samples.at(-1).renderP95Ms, ...samples.at(-1).timing }));
+    for (const style of ['wings', 'legs', 'original']) {
+      const previous = await snapshot();
+      change({ movementStyle: style }); action('walk'); await delay(250);
+      const next = await snapshot(); assert.equal(next.movementStyle, style);
+      assert.ok(next.clock >= previous.clock); assert.ok(next.motion.distance >= previous.motion.distance);
+      fs.writeFileSync(path.join(captureDir, 'movement-' + style + '.png'), (await win.webContents.capturePage()).toPNG());
+    }
+    if (process.argv.includes('--check-continuous-movement')) {
+      change({ observingMovement: true, movementStyle: 'wings' }); action('walk');
+      await delay(11_200);
+      assert.equal((await snapshot()).state, 'walk', 'Comparison must keep walking beyond the normal clip');
+      change({ movementStyle: 'legs' }); await delay(200);
+      assert.equal((await snapshot()).state, 'walk'); assert.equal((await snapshot()).movementStyle, 'legs');
+      change({ observingMovement: false, movementStyle: 'original' });
+    }
+    if (process.argv.includes('--record-movement-comparison')) {
+      const frames = await evaluate(`(async () => {
+        const { SpritePlayer } = await import('./sprites.mjs');
+        const probes = [0,1].map(() => {
+          const canvas = document.createElement('canvas'); canvas.style.width = '192px';
+          canvas.style.position = 'absolute'; canvas.style.left = '-1000px'; document.body.appendChild(canvas);
+          return canvas;
+        });
+        const players = probes.map(canvas => new SpritePlayer(canvas)); await Promise.all(players.map(p => p.load()));
+        const out = document.createElement('canvas'); out.width = 880; out.height = 370;
+        const ctx = out.getContext('2d'), frames = [];
+        for (let i = 0; i < 180; i++) {
+          const t = i / 30, distance = t * 30;
+          ctx.fillStyle = '#e5eaed'; ctx.fillRect(0, 0, 880, 370);
+          ctx.fillStyle = '#dddfe3'; ctx.fillRect(439, 24, 2, 320);
+          ctx.fillStyle = '#3c333a'; ctx.font = '20px "PingFang SC", sans-serif';
+          ctx.fillText('A  翅膀轻摆移动 · 腿不动', 34, 46);
+          ctx.fillText('B  小幅张腿走动 · 不内夹', 474, 46);
+          ctx.font = '14px "PingFang SC", sans-serif';
+          ctx.fillText('相同大小 / 相同移动速度 / 30fps', 298, 349);
+          ['wings', 'legs'].forEach((movementStyle, side) => {
+            players[side].draw('walk', t, t, -1, false, { movementStyle, phase: distance/20*Math.PI*2, strength: 1, offsetX: 0 });
+            ctx.drawImage(probes[side], side*440 + 250 - distance, 100, 192, 208);
+          });
+          frames.push(out.toDataURL('image/png').split(',')[1]);
+        }
+        probes.forEach(probe => probe.remove()); return frames;
+      })()`);
+      const dir = path.join(app.getPath('temp'), 'evan-movement-comparison-v7'); fs.mkdirSync(dir, { recursive: true });
+      frames.forEach((data, i) => fs.writeFileSync(path.join(dir, String(i).padStart(4, '0') + '.png'), Buffer.from(data, 'base64')));
+      console.log('Movement comparison preview:', dir);
+    }
     if (process.argv.includes('--record-wings')) {
       const frames = await evaluate(`(async () => {
         const { SpritePlayer } = await import('./sprites.mjs');
@@ -148,7 +421,7 @@ module.exports = async ({ win, app, action, change, settings, hidePet, showPet, 
     if (process.argv.includes('--record-roaming')) {
       const dir = path.join(app.getPath('temp'), 'evan-roaming-preview'); fs.mkdirSync(dir, { recursive: true });
       win.setPosition(area.x + Math.min(600, Math.max(0, area.width - SIZE.width - 30)), win.getPosition()[1]);
-      motion.direction = -1; motion.reset(win.getPosition()[0]); action('walk');
+      motion.direction = -1; motion.reset({x:win.getPosition()[0],y:win.getPosition()[1]}); action('walk');
       const origin = win.getPosition()[0], began = performance.now();
       for (let i = 0; i < 240; i++) {
         await delay(Math.max(0, began + i * 1000/30 - performance.now()));
@@ -177,14 +450,16 @@ module.exports = async ({ win, app, action, change, settings, hidePet, showPet, 
       }
       console.log('Preview frames:', framesDir);
     }
-    action('idle'); await media(true); await delay(150);
+    await showForCheck(); action('idle'); await media(true); await delay(150);
     const reduced = await snapshot(), reducedPosition = win.getPosition();
+    const reducedPixels=await evaluate("document.querySelector('#sprite').toDataURL()");
     await delay(200);
-    assert.equal((await snapshot()).frames, reduced.frames);
+    // Native visibility updates may redraw the same static pose without advancing animation.
+    assert.equal(await evaluate("document.querySelector('#sprite').toDataURL()"),reducedPixels);
     assert.equal((await snapshot()).clock, reduced.clock);
     assert.deepEqual(win.getPosition(), reducedPosition);
-    await media(false); await delay(150);
-    assert.ok((await snapshot()).frames > reduced.frames);
+    await media(false);
+    await waitForFrames(reduced.frames, 'Animation did not resume after reduced motion');
     console.log('Evan motion smoke passed:', JSON.stringify({ clips: first.clips.length, cells: first.cells, captures: captureDir, reducedMotionChecked: true }));
     app.exit(0);
   } catch (error) { console.error(error); app.exit(1); }

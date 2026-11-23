@@ -7,6 +7,7 @@
   "main": "src/main.cjs",
   "scripts": {
     "start": "electron .",
+    "compare:movement": "electron . --compare-movement",
     "test": "node --test",
     "smoke": "electron . --smoke-test",
     "smoke:packaged": "node scripts/smoke-packaged.cjs",

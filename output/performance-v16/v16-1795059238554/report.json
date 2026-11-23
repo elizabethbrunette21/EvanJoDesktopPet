@@ -1,0 +1,317 @@
+{
+  "label": "v16",
+  "started": "2026-11-19T03:33:59.236Z",
+  "quick": false,
+  "durations": [
+    120000,
+    120000,
+    600000
+  ],
+  "platform": "darwin",
+  "arch": "arm64",
+  "versions": {
+    "node": "24.22.2",
+    "acorn": "8.18.0",
+    "ada": "4.0.0",
+    "amaro": "1.1.11",
+    "ares": "1.34.9",
+    "brotli": "1.2.0",
+    "cldr": "48.0",
+    "icu": "78.2",
+    "llhttp": "9.4.3",
+    "merve": "1.2.2",
+    "modules": "150",
+    "napi": "10",
+    "nbytes": "0.1.4",
+    "ncrypto": "0.0.1",
+    "nghttp2": "1.70.0",
+    "nghttp3": "",
+    "ngtcp2": "",
+    "openssl": "0.0.0",
+    "simdjson": "4.6.11",
+    "simdutf": "7.7.0",
+    "sqlite": "3.53.4",
+    "tz": "2026e",
+    "undici": "7.30.1",
+    "unicode": "17.0",
+    "uv": "1.52.1",
+    "uvwasi": "0.0.23",
+    "v8": "15.6.75.57-electron.0",
+    "zlib": "1.3.2.1-motley",
+    "zstd": "1.6.0",
+    "electron": "45.3.2",
+    "chrome": "156.0.8078.100"
+  },
+  "scope": "Owned fixture geometry only; no external foreground window or content is queried.",
+  "phases": [
+    {
+      "name": "render-only",
+      "startedAt": "2026-11-19T03:34:00.316Z",
+      "elapsedMs": 120016,
+      "maximumInFlight": 0,
+      "timing": {
+        "frameMs": {
+          "samples": 7200,
+          "p50": 16.69999999999709,
+          "p95": 17.40000000000873,
+          "p99": 17.69999999999709,
+          "max": 33.40000000000009,
+          "over25ms": 1,
+          "over100ms": 0,
+          "overOneAndHalfPeriods": 1
+        },
+        "drawMs": {
+          "samples": 7201,
+          "p50": 0.09999990463256836,
+          "p95": 0.20000028610229492,
+          "p99": 0.3000001907348633,
+          "max": 2.4000000953674316,
+          "over25ms": 0,
+          "over100ms": 0
+        },
+        "hitMs": {
+          "samples": 1420,
+          "p50": 1.8000001907348633,
+          "p95": 2.799999713897705,
+          "p99": 6.199999809265137,
+          "max": 9.699999809265137,
+          "over25ms": 0,
+          "over100ms": 0
+        },
+        "hitTestMs": {
+          "samples": 7201,
+          "p50": 0,
+          "p95": 2.200000286102295,
+          "p99": 2.799999713897705,
+          "max": 9.699999809265137,
+          "over25ms": 0,
+          "over100ms": 0
+        },
+        "ipcMs": {
+          "samples": 0,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "over25ms": 0,
+          "over100ms": 0
+        },
+        "nativeMs": {
+          "samples": 0,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "over25ms": 0,
+          "over100ms": 0
+        },
+        "nativeScheduleMs": {
+          "samples": 0,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "over25ms": 0,
+          "over100ms": 0,
+          "overOneAndHalfPeriods": 0
+        }
+      },
+      "longFrames": [
+        {
+          "elapsed": 33.40000000000009,
+          "gap": 33.40000000000009
+        }
+      ],
+      "mainDiagnostics": {
+        "stepCalls": 0,
+        "nativeMoves": 0,
+        "nativeReadbacks": 0,
+        "externalResets": 0,
+        "maxReadbackErrorX": 0,
+        "maxReadbackErrorY": 0,
+        "maxCompensationErrorX": 0,
+        "maxCompensationErrorY": 0
+      }
+    },
+    {
+      "name": "native-only",
+      "startedAt": "2026-11-19T03:36:00.852Z",
+      "elapsedMs": 120002,
+      "maximumInFlight": 0,
+      "timing": {
+        "frameMs": {
+          "samples": 7199,
+          "p50": 16.699999999982538,
+          "p95": 18.5,
+          "p99": 18.60000000000582,
+          "max": 33.40000000000873,
+          "over25ms": 1,
+          "over100ms": 0,
+          "overOneAndHalfPeriods": 1
+        },
+        "drawMs": {
+          "samples": 0,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "over25ms": 0,
+          "over100ms": 0
+        },
+        "hitMs": {
+          "samples": 0,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "over25ms": 0,
+          "over100ms": 0
+        },
+        "hitTestMs": {
+          "samples": 0,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "over25ms": 0,
+          "over100ms": 0
+        },
+        "ipcMs": {
+          "samples": 0,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "over25ms": 0,
+          "over100ms": 0
+        },
+        "nativeMs": {
+          "samples": 6609,
+          "p50": 0.33237499999813735,
+          "p95": 1.0250830000150017,
+          "p99": 1.3909590000112075,
+          "max": 6.8014169999805745,
+          "over25ms": 0,
+          "over100ms": 0
+        },
+        "nativeScheduleMs": {
+          "samples": 6609,
+          "p50": 18.182666000007885,
+          "p95": 19.408083999995142,
+          "p99": 23.050208000000566,
+          "max": 36.35570800001733,
+          "over25ms": 14,
+          "over100ms": 0,
+          "overOneAndHalfPeriods": 5
+        }
+      },
+      "longFrames": [
+        {
+          "elapsed": 33.40000000000873,
+          "gap": 33.40000000000873
+        }
+      ],
+      "mainDiagnostics": {
+        "stepCalls": 0,
+        "nativeMoves": 0,
+        "nativeReadbacks": 0,
+        "externalResets": 0,
+        "maxReadbackErrorX": 0,
+        "maxReadbackErrorY": 0,
+        "maxCompensationErrorX": 0,
+        "maxCompensationErrorY": 0
+      }
+    },
+    {
+      "name": "integrated",
+      "startedAt": "2026-11-19T03:38:01.649Z",
+      "elapsedMs": 600101,
+      "maximumInFlight": 1,
+      "timing": {
+        "frameMs": {
+          "samples": 36001,
+          "p50": 16.699999999953434,
+          "p95": 17.599999999976717,
+          "p99": 17.79999999998836,
+          "max": 18.70000000001164,
+          "over25ms": 0,
+          "over100ms": 0,
+          "overOneAndHalfPeriods": 0
+        },
+        "drawMs": {
+          "samples": 36151,
+          "p50": 0.09999990463256836,
+          "p95": 0.2999997138977051,
+          "p99": 0.40000009536743164,
+          "max": 4.800000190734863,
+          "over25ms": 0,
+          "over100ms": 0
+        },
+        "hitMs": {
+          "samples": 15707,
+          "p50": 1.799999713897705,
+          "p95": 2.9000000953674316,
+          "p99": 3.5999999046325684,
+          "max": 14.699999809265137,
+          "over25ms": 0,
+          "over100ms": 0
+        },
+        "hitTestMs": {
+          "samples": 36330,
+          "p50": 0.09999990463256836,
+          "p95": 2.6000003814697266,
+          "p99": 3.1999998092651367,
+          "max": 14.699999809265137,
+          "over25ms": 0,
+          "over100ms": 0
+        },
+        "ipcMs": {
+          "samples": 6502,
+          "p50": 0.6999998092651367,
+          "p95": 2.1000003814697266,
+          "p99": 2.8000001907348633,
+          "max": 34.40000009536743,
+          "over25ms": 3,
+          "over100ms": 0
+        },
+        "nativeMs": {
+          "samples": 0,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "over25ms": 0,
+          "over100ms": 0
+        },
+        "nativeScheduleMs": {
+          "samples": 0,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "max": 0,
+          "over25ms": 0,
+          "over100ms": 0,
+          "overOneAndHalfPeriods": 0
+        }
+      },
+      "longFrames": [],
+      "mainDiagnostics": {
+        "stepCalls": 6502,
+        "nativeMoves": 2552,
+        "nativeReadbacks": 2552,
+        "externalResets": 0,
+        "maxReadbackErrorX": 0,
+        "maxReadbackErrorY": 0,
+        "maxCompensationErrorX": 0,
+        "maxCompensationErrorY": 0
+      }
+    }
+  ],
+  "display": {
+    "x": 0,
+    "y": 33,
+    "width": 1470,
+    "height": 866
+  },
+  "finished": "2026-11-19T03:48:01.786Z"
+}

@@ -5,6 +5,8 @@ contextBridge.exposeInMainWorld('evan', {
   dragMove: () => ipcRenderer.send('pet:drag-move'),
   dragEnd: () => ipcRenderer.send('pet:drag-end'),
   setPassthrough: (value) => ipcRenderer.send('pet:passthrough', value),
+  onCursor: (callback) => ipcRenderer.on('pet:cursor', (_event, point) => callback(point)),
+  setAnimationAvailable: (value) => ipcRenderer.send('pet:animation-available', value),
   menu: () => ipcRenderer.send('pet:menu'),
   step: (delta, walking) => ipcRenderer.invoke('pet:step', delta, walking),
   stop: () => ipcRenderer.send('pet:stop'),

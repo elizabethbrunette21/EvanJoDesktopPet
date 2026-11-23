@@ -9,6 +9,25 @@ function validPosition(value) {
   return value !== null && typeof value === 'object' &&
     [value.x, value.y].every(coordinate => Number.isInteger(coordinate) && coordinate >= -2147483648 && coordinate <= 2147483647);
 }
+function intersectRect(a,b) {
+  const x=Math.max(a.x,b.x),y=Math.max(a.y,b.y);
+  const right=Math.min(a.x+a.width,b.x+b.width),bottom=Math.min(a.y+a.height,b.y+b.height);
+  return right>x&&bottom>y?{x,y,width:right-x,height:bottom-y}:null;
+}
+function cornerRoamingArea(point, area, size = SIZE) {
+  const available = Math.max(0, area.width - size.width);
+  const sideRoom = Math.max(0, Math.floor(area.width / 2) - size.width);
+  const margin = Math.min(16, sideRoom), travel = Math.min(88, sideRoom - margin);
+  const left = point.x + size.width / 2 <= area.x + area.width / 2;
+  return {
+    x: left ? area.x + margin : area.x + available - margin - travel,
+    width: size.width + travel
+  };
+}
+function insideRoamingArea(point, area, size = SIZE) {
+  const max = area.x + Math.max(0, area.width - size.width);
+  return Number.isFinite(point?.x) && point.x >= area.x - 2 && point.x <= max + 2;
+}
 const WALK_SPEED = 30, ACCELERATION = 110, TURN_SECONDS = .48;
 class DesktopMotion {
   constructor(x, direction = -1) { this.direction = direction; this.distance = 0; this.reset(x); }
@@ -45,4 +64,4 @@ class DesktopMotion {
     return this.snapshot();
   }
 }
-module.exports = { SIZE, clampPosition, validPosition, DesktopMotion, WALK_SPEED };
+module.exports = { SIZE, clampPosition, validPosition, intersectRect, cornerRoamingArea, insideRoamingArea, DesktopMotion, WALK_SPEED };

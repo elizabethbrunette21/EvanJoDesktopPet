@@ -1,0 +1,44 @@
+{
+  "source": "whole-legs-generated.png",
+  "generator": "built-in imagegen",
+  "prompt": "prompt.txt",
+  "note": "Complete generated whole legs; original body, clothing, hair and wings remain fixed.",
+  "sourceRect": {
+    "x": 99,
+    "y": 82,
+    "width": 946,
+    "height": 1247
+  },
+  "parts": [
+    {
+      "name": "left-leg",
+      "x": 358,
+      "y": 1096,
+      "pivotX": 34,
+      "pivotY": 12,
+      "width": 68,
+      "height": 125,
+      "sourceCrop": {
+        "x": 393,
+        "y": 182,
+        "width": 287,
+        "height": 526
+      }
+    },
+    {
+      "name": "right-leg",
+      "x": 505,
+      "y": 1096,
+      "pivotX": 34,
+      "pivotY": 12,
+      "width": 68,
+      "height": 125,
+      "sourceCrop": {
+        "x": 1093,
+        "y": 182,
+        "width": 288,
+        "height": 526
+      }
+    }
+  ]
+}

@@ -1,0 +1,84 @@
+{
+  "source": "../idle-v2.png",
+  "sourceRect": {
+    "x": 99,
+    "y": 82,
+    "width": 946,
+    "height": 1247
+  },
+  "note": "Source pixels with existing extra-foot masks; clothing decorations fixed separately from whole legs.",
+  "parts": [
+    {
+      "name": "left-wing",
+      "label": "左翅尖",
+      "x": 56,
+      "y": 1126,
+      "width": 302,
+      "height": 98,
+      "pivotX": 175,
+      "pivotY": 0
+    },
+    {
+      "name": "right-wing",
+      "label": "右翅尖",
+      "x": 595,
+      "y": 1127,
+      "width": 284,
+      "height": 97,
+      "pivotX": 102,
+      "pivotY": -1
+    },
+    {
+      "name": "left-leg",
+      "label": "左完整腿",
+      "x": 364,
+      "y": 1138,
+      "width": 58,
+      "height": 84,
+      "pivotX": 27,
+      "pivotY": 5
+    },
+    {
+      "name": "right-leg",
+      "label": "右完整腿",
+      "x": 509,
+      "y": 1096,
+      "width": 63,
+      "height": 124,
+      "pivotX": 30,
+      "pivotY": 12
+    },
+    {
+      "name": "body",
+      "label": "固定主体",
+      "x": 0,
+      "y": 0,
+      "width": 946,
+      "height": 1247
+    },
+    {
+      "name": "garment-and-roots",
+      "label": "衣片及腿根前景",
+      "x": 363,
+      "y": 958,
+      "width": 209,
+      "height": 264
+    },
+    {
+      "name": "left-hair-and-beads",
+      "label": "左发梢与串珠前景",
+      "x": 0,
+      "y": 818,
+      "width": 363,
+      "height": 429
+    },
+    {
+      "name": "right-hair-and-beads",
+      "label": "右发梢与串珠前景",
+      "x": 572,
+      "y": 818,
+      "width": 374,
+      "height": 429
+    }
+  ]
+}
