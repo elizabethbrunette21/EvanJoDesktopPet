@@ -10,17 +10,14 @@ const BASE = { sheet: 'base', index: 0 };
 const standing = state => ['idle', 'walk', 'blink'].includes(state);
 const companionRig = state => standing(state) || state === 'dragged';
 const carrying = state => state === 'skullStaff';
-const WALK_GROUND_Y = 246;
-const walkSize = (state, strength, still, grabAmount) => {
-  const settlingStride = grabAmount !== undefined && (state === 'dragged' || state === 'idle');
-  return !still && (state === 'walk' || settlingStride) ? 1 - .06 * smoothstep(strength ?? 0) : 1;
-};
+const STANDING_HEIGHT = 210;
+const BASELINE_Y = 250;
 
 function opaqueFaceCore(pixels, sourceWidth, base, scale) {
   // Check a conservative, symmetric face rectangle plus a filtering margin once at load.
   const left = 92, right = 148, top = 96, bottom = 149;
   const x = base.x + Math.floor(base.width / 2 + (left - 120) / scale) - 4;
-  const y = base.y + Math.floor(base.height + (top - 250) / scale) - 4;
+  const y = base.y + Math.floor(base.height + (top - BASELINE_Y) / scale) - 4;
   const width = Math.ceil((right - left) / scale) + 9;
   const height = Math.ceil((bottom - top) / scale) + 9;
   for (let row = y; row < y + height; row++) for (let column = x; column < x + width; column++) {
@@ -73,8 +70,8 @@ export class SpritePlayer {
         cells.push({ x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1,
           anchorX: (headLeft + headRight + 1) / 2 - x0 });
       }
-      // One scale per atlas keeps sitting from shrinking the character's head.
-      const scale = Math.min(210 / cells[spec.reference].height, 222 / Math.max(...cells.map(c => c.width)),
+      // Match each atlas to the standing pose once, so posture changes keep their natural proportions.
+      const scale = Math.min(STANDING_HEIGHT / cells[spec.reference].height, 222 / Math.max(...cells.map(c => c.width)),
         238 / Math.max(...cells.map(c => c.height)));
       const clean = document.createElement('canvas'); clean.width = image.width; clean.height = image.height;
       const art = clean.getContext('2d'); art.drawImage(image, 0, 0);
@@ -98,13 +95,11 @@ export class SpritePlayer {
       return hitsSprite(this.canvas, x, y);
     }
     const { offsetX = 0, offsetY = 0 } = sample.travel, scale = this.displayScale;
-    const size = walkSize(sample.state, sample.travel.strength ?? (sample.state === 'walk' ? 1 : 0),
-      sample.still, sample.travel.grabAmount);
     return hitsSprite(this.canvas, x, y, {
-      left: (120 + (core.left - 120) * size) * scale + offsetX,
-      right: (120 + (core.right - 120) * size) * scale + offsetX,
-      top: (WALK_GROUND_Y + (core.top - WALK_GROUND_Y) * size) * scale + offsetY,
-      bottom: (WALK_GROUND_Y + (core.bottom - WALK_GROUND_Y) * size) * scale + offsetY
+      left: core.left * scale + offsetX,
+      right: core.right * scale + offsetX,
+      top: core.top * scale + offsetY,
+      bottom: core.bottom * scale + offsetY
     });
   }
   drawPose(pose, alpha, state, elapsed, clock, direction, still, travel = {}) {
@@ -113,15 +108,14 @@ export class SpritePlayer {
     const comparing = walk && ['wings', 'legs'].includes(travel.movementStyle);
     const phase = travel.phase ?? elapsed * Math.PI * 2.5;
     const strength = still ? 0 : travel.strength ?? (walk ? 1 : 0);
-    const size = walkSize(state, strength, still, travel.grabAmount);
     const grab = still ? 0 : travel.grabAmount ?? 0;
     const lift = state === 'float' ? 10 : state === 'hop' ? Math.sin(Math.min(1, elapsed / .9) * Math.PI) * 18 :
       grab * 6 / this.displayScale;
     const ctx = this.ctx; ctx.save(); ctx.globalAlpha = alpha;
     ctx.translate(120 + (travel.offsetX || 0) / this.displayScale,
-      WALK_GROUND_Y + (250 - WALK_GROUND_Y) * size + (travel.offsetY || 0) / this.displayScale - (still ? 0 : lift));
+      BASELINE_Y + (travel.offsetY || 0) / this.displayScale - (still ? 0 : lift));
     const flip = direction < 0 ? -1 : 1;
-    ctx.scale(flip * size, size);
+    ctx.scale(flip, 1);
     if (grab) {
       // Pivot near the face so the body can sway below the grip.
       ctx.translate(0, -125);
@@ -130,7 +124,7 @@ export class SpritePlayer {
     }
     if (pose.sheet === 'base') {
       if (travel.movementStyle === 'legs') drawGeneratedLegRigV9(ctx, this.generatedLegRigV9, width, height, phase,
-        companionRig(state) && state !== 'blink' ? strength : 0, t, (travel.headingX ?? flip) * flip, this.displayScale * size, grab);
+        companionRig(state) && state !== 'blink' ? strength : 0, t, (travel.headingX ?? flip) * flip, this.displayScale, grab);
       else if (comparing) drawLayeredRigV8(ctx, this.layeredRigV8, width, height, phase, strength, t, travel.movementStyle);
       else if (!walk) drawLayeredRigV8(ctx, this.layeredRigV8, width, height, phase, 0, t, 'legs');
       else drawWalk(ctx, this.walkLayers, width, height, phase, walk ? strength : 0, t);
@@ -161,7 +155,7 @@ export class SpritePlayer {
       this.lastKey = key;
     }
     const amount = this.transition && !still ? smoothstep((clock - this.transition.start) / this.transition.seconds) : 1;
-    this.lastSample = { state, direction, still, travel: { ...travel } };
+    this.lastSample = { state, direction, travel: { ...travel } };
     if (amount === 1) this.transition = null;
     this.frames++;
     if (amount === 1 && (sample.amount === 0 || sample.from === sample.to)) {

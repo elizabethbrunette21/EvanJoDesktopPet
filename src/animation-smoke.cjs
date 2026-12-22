@@ -62,8 +62,7 @@ module.exports = async ({ win, captureDir }) => {
       player.lastSample=null;player.lastKey=null;player.transition=null;
       player.draw('walk',0,0,1,false,{...travel,phase,strength,headingX});return image();
     };
-    // Match the moving character's size using an in-place stance with both legs grounded.
-    const fullSize=gaitFrame(0,0);
+    // Compare full walking strength with idle at the same clock and with both legs grounded.
     const planted=gaitFrame(0,1,0);
     const verticalBounds=pixels=>{
       let top=canvas.height,bottom=0;
@@ -73,8 +72,12 @@ module.exports = async ({ win, captureDir }) => {
       }
       return {height:(bottom-top)/ratio,bottom:bottom/ratio};
     };
-    const fullBounds=verticalBounds(fullSize), walkBounds=verticalBounds(planted);
-    const walkSizing={heightRatio:walkBounds.height/fullBounds.height,groundShift:walkBounds.bottom-fullBounds.bottom};
+    const idleBounds=verticalBounds(idle), walkBounds=verticalBounds(planted);
+    const walkSizing={
+      heightRatio:walkBounds.height/idleBounds.height,
+      groundShift:walkBounds.bottom-idleBounds.bottom,
+      upperChanges:changesOutside(idle,planted,(_x,y)=>y>=211)
+    };
     const legCenter=(pixels,side)=>{
       let xSum=0,ySum=0,bottom=0,count=0;
       // The garment has a bright ornament at x=124–125, outside the right leg.
@@ -211,8 +214,8 @@ module.exports = async ({ win, captureDir }) => {
   assert.ok(result.rootMinAlpha>=250,'Cloth must cover both upper leg openings through the stride in either direction');
   assert.ok(result.facingLeft<117&&result.facingRight>123,'The two eye positions must follow the walking direction');
   assert.equal(result.turnTransition,null,'A walking reversal must not blend both faces together');
-  assert.ok(Math.abs(result.walkSizing.heightRatio-.94)<.01 && Math.abs(result.walkSizing.groundShift)<=1,
-    `Walking must reduce the visible height around the ground line: ${JSON.stringify(result.walkSizing)}`);
+  assert.deepEqual(result.walkSizing,{heightRatio:1,groundShift:0,upperChanges:0},
+    'Walking must preserve the standing height, ground line and upper body');
   assert.equal(result.grabEntryChanges,0,'Pickup starts from the visible mid-stride pose');
   assert.equal(result.dropEntryChanges,0,'An early release preserves the current pose');
   assert.equal(result.dropEndChanges,0,'Touchdown returns to the original standing pose');

@@ -20,29 +20,28 @@ function drawTransforms(state, clock, style, strength = 1, direction = 1, still 
   return { transforms, images };
 }
 
-test('站姿和行走尺寸分别固定，不随时钟或步态相位变化', () => {
+test('站姿和行走共用固定尺寸，不随时钟或步态相位变化', () => {
   for (const state of ['idle', 'wave', 'tilt', 'listen', 'sleep', 'sign', 'gong', 'skullStaff', 'walk', 'float', 'dragged']) {
     for (const style of ['original', 'wings', 'legs']) {
       const baseline = drawTransforms(state, 0, style).transforms;
       for (const clock of [.2, .7, 1.5, 3.6]) {
         const current = drawTransforms(state, clock, style).transforms;
         assert.deepEqual(current, baseline, `${state}/${style} has whole-body movement`);
-        const size = state === 'walk' ? .94 : 1;
-        assert.deepEqual(current.at(-1), ['scale', size, size]);
+        assert.deepEqual(current.at(-1), ['scale', 1, 1]);
       }
     }
   }
 });
 
-test('走路等比缩小并固定脚边基准，反向和减弱动态效果时仍正确', () => {
-  for (const [strength, expected] of [[0, 1], [.5, .97], [1, .94]]) {
-    for (const direction of [-1, 1]) {
-      const [position, scale] = drawTransforms('walk', 1, 'legs', strength, direction).transforms;
-      assert.deepEqual(scale, ['scale', direction * expected, expected]);
-      assert.ok(Math.abs(position[2] - 4 * expected - 246) < 1e-10);
+test('起步、加速、停步和反向时与站立等大，脚边基准固定', () => {
+  for (const direction of [-1, 1]) {
+    const standing = drawTransforms('idle', 0, 'legs', 0, direction).transforms;
+    assert.deepEqual(standing, [['translate', 120, 250], ['scale', direction, 1]]);
+    for (const strength of [0, .25, .5, .75, 1]) {
+      assert.deepEqual(drawTransforms('walk', 1, 'legs', strength, direction).transforms, standing);
     }
+    assert.deepEqual(drawTransforms('walk', 1, 'legs', 1, direction, true).transforms, standing);
   }
-  assert.deepEqual(drawTransforms('walk', 1, 'legs', 1, 1, true).transforms, [['translate', 120, 250], ['scale', 1, 1]]);
 });
 
 test('非分层姿势整张刚性绘制，不再逐条横向扭动人物', () => {

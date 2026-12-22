@@ -59,6 +59,11 @@ module.exports = async ({ win, app, action, change, settings, hidePet, showPet, 
       const rect = document.querySelector('#pet').getBoundingClientRect();
       return [rect.width, rect.height];
     })()`), [192, 208]);
+    assert.deepEqual(await evaluate(`(() => {
+      const pet = document.querySelector('#pet');
+      pet.focus({ focusVisible: true });
+      return [document.activeElement === pet, getComputedStyle(pet).outlineStyle];
+    })()`), [true, 'none'], 'Focusing the pet must not draw a frame around it');
     assert.deepEqual(first.cells, { base: 1, walk: 8, expressions: 8, activities: 12, gong: 4, skullStaff: 4 });
     const pointerAt = async opaque => {
       const point = await evaluate(`(() => {
@@ -226,7 +231,10 @@ module.exports = async ({ win, app, action, change, settings, hidePet, showPet, 
     assert.ok(samples.some(s => Math.abs(s.motion.offsetX) > .01));
     for (let i = 1; i < samples.length; i++) {
       const dx=samples[i].motion.x-samples[i-1].motion.x;
-      if(Math.abs(dx)>.1&&samples[i].renderState==='walk')assert.equal(samples[i].renderFacing,Math.sign(dx));
+      if (Math.abs(dx) > .1 && samples[i].renderState === 'walk') {
+        assert.equal(samples[i].renderFacing, Math.sign(dx),
+          `Facing must follow horizontal movement at sample ${i}: ${JSON.stringify([samples[i-1].motion,samples[i].motion])}`);
+      }
       assert.ok(Math.hypot(samples[i].motion.x-samples[i-1].motion.x,samples[i].motion.y-samples[i-1].motion.y)<=2.41);
       assert.ok(Math.abs(samples[i].motion.offsetX) <= .5);
       assert.ok(Math.abs(samples[i].motion.offsetY) <= .5);
