@@ -106,3 +106,104 @@ test('暂停、减弱动态效果、休息、醒来均可恢复', () => {
   b.reduced = false; b.setRest(true); advance(b, 20); assert.equal(b.current, 'sleep'); assert.ok(b.elapsed <= 3);
   b.setRest(false); assert.equal(b.current, 'stretch'); advance(b, 3); assert.equal(b.current, 'idle');
 });
+
+test('走动和道具被单击打断后精确接回进度，连点不重播或排队', () => {
+  for (const name of ['walk', 'gong', 'skullStaff']) {
+    const b = new Behavior(() => .5);
+    b.play(name); advance(b, 1.25);
+    const daily = b.time;
+    assert.equal(b.respond('listen'), true);
+    assert.equal(b.current, 'listen');
+    assert.equal(b.manualWalkPending, name === 'walk');
+    for (let i = 0; i < 17; i++) {
+      advance(b, .1);
+      assert.equal(b.respond('wave'), false);
+      assert.equal(b.current, 'listen');
+    }
+    assert.equal(b.time, daily);
+    advance(b, .15);
+    assert.equal(b.response, null);
+    assert.equal(b.current, name);
+    assert.ok(Math.abs(b.elapsed - 1.3) < 1e-8);
+    advance(b, CLIPS[name].seconds - 1.25);
+    assert.equal(b.current, 'idle');
+    assert.equal(b.manualWalkPending, false);
+  }
+});
+
+test('自动散步回应后保留自动属性，回应中关闭漫游取消待恢复的散步', () => {
+  for (const cancel of [false, true]) {
+    const b = new Behavior(() => .25);
+    b.setRoaming(true);
+    for (let i = 0; i < 1300 && !b.autoWalking; i++) b.tick(.1);
+    assert.ok(b.autoWalking);
+    b.respond('wave');
+    assert.equal(b.manualWalkPending, false);
+    if (cancel) b.setRoaming(false);
+    advance(b, 1.7);
+    assert.equal(b.autoWalking, !cancel);
+    assert.equal(b.current, cancel ? 'idle' : 'walk');
+  }
+});
+
+test('打盹和持续休息先醒再回应，可回到原类睡眠或结束休息，整个过程不接受连点', () => {
+  for (const rest of [false, true]) for (const sleepAgain of [false, true]) {
+    const b = new Behavior(() => sleepAgain ? .1 : .9);
+    if (rest) b.setRest(true);
+    else b.play('sleep');
+    advance(b, 3);
+    assert.equal(b.current, 'sleep');
+    assert.ok(b.respond('wave'));
+    assert.equal(b.current, 'sit');
+    assert.equal(b.response.phase, 'wake');
+    advance(b, .6);
+    assert.equal(b.respond('listen'), false);
+    advance(b, .1);
+    assert.equal(b.response.phase, 'greet');
+    assert.equal(b.current, 'wave');
+    assert.equal(b.respond('look'), false);
+    advance(b, 1.6);
+    if (sleepAgain) {
+      assert.equal(b.response.phase, 'settle');
+      assert.equal(b.respond('listen'), false);
+    }
+    advance(b, .6);
+    assert.equal(b.response, null);
+    assert.equal(b.current, sleepAgain ? 'sleep' : 'idle');
+    assert.equal(b.resting, sleepAgain && rest);
+    advance(b, 14);
+    assert.equal(b.current === 'sleep', sleepAgain && rest);
+  }
+});
+
+test('暂停冻结回应，减弱动态仍可回应，明确的菜单指令覆盖被打断的动作', () => {
+  const b = new Behavior(() => .5);
+  b.play('gong'); b.respond('wave');
+  b.paused = true; advance(b, 10);
+  assert.equal(b.elapsed, 0); assert.equal(b.respond('look'), false);
+  b.paused = false; b.reduced = true; advance(b, 3);
+  assert.equal(b.current, 'gong'); assert.equal(b.response, null);
+  b.reduced = false; b.respond('look'); b.setRest(true);
+  assert.equal(b.response, null); advance(b, 12);
+  assert.equal(b.current, 'sleep');
+});
+
+test('日常眨眼间隔有变化，偶尔抬眼或偏头，道具和打盹不连发且顺序可变', () => {
+  let seed = 3001;
+  const b = new Behavior(() => (seed = seed * 16807 % 2147483647) / 2147483647);
+  const visits = new Set(), intervals = new Set(), specials = [];
+  for (let i = 0; i < 36000; i++) {
+    const prev = b.current;
+    b.tick(.1);
+    if (prev === b.current) continue;
+    visits.add(b.current);
+    if (b.current === 'idle') intervals.add(Math.round(b.duration));
+    if (['gong', 'skullStaff', 'sleep'].includes(b.current)) {
+      assert.notEqual(b.current, specials.at(-1));
+      specials.push(b.current);
+    }
+  }
+  assert.ok(intervals.size > 2 && visits.has('look') && visits.has('tilt'));
+  assert.ok(specials.length > 12);
+  assert.ok(specials.some((name, i) => i >= 3 && specials[i - 3] !== name));
+});

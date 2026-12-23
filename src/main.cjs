@@ -1,7 +1,7 @@
 const { app, BrowserWindow, Menu, Tray, ipcMain, screen } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
-const { SIZE, clampPosition, validPosition, intersectRect } = require('./position.cjs');
+const { SIZE, clampPosition, validPosition, splitScreenRect } = require('./position.cjs');
 const { FreeRoamMotion, isBlocked, nearestSafePosition, avoidanceState } = require('./free-roam.cjs');
 const { spawn } = require('node:child_process');
 const MAC_FOREGROUND_SCRIPT = String.raw`
@@ -114,10 +114,16 @@ if (smoke || compareMovement) {
   app.setPath('sessionData', directory);
 }
 const labels = { idle: '站着陪你', blink: '眨眨眼', look: '左右看看', tilt: '歪歪头', listen: '认真听着', wave: '挥挥手', walk: '走一走', sit: '坐下来', sleep: '打个盹', stretch: '伸懒腰', hop: '跳一下', float: '飘起来', dragged: '悬空晃晃', turn: '转身', sign: '举牌子', gong: '敲锣', skullStaff: '拿着骷髅头杆子' };
-let win, tray, drag, stateFile, preferencesFile, motion, probeProcess, manualWalkTimer;
+let win, tray, drag, stateFile, preferencesFile, motion, probeProcess;
 let passthrough = false, rendererPassthrough = true, autoHidden = !smoke, probeKnown = smoke, yielding = false;
 let rendererCanAnimate = false;
-let protectedRects = [];
+let protectedRects = [], physicalRects = [];
+function foregroundBounds(rects) {
+  if (process.platform !== 'win32') return rects;
+  const displays = screen.getAllDisplays();
+  return rects.flatMap(rect => splitScreenRect(rect, displays,
+    bounds => screen.dipToScreenRect(null, bounds), part => screen.screenToDipRect(null, part)));
+}
 let needsInitialPlacement = !smoke;
 const motionDiagnostics={};
 function resetMotionDiagnostics() {
@@ -126,7 +132,7 @@ function resetMotionDiagnostics() {
 }
 function getMotionDiagnostics() { return {...motionDiagnostics}; }
 resetMotionDiagnostics();
-const settings = { paused: false, resting: false, roaming: false, manualWalking: false, direction: -1, visible: true,
+const settings = { walkId: 0, restId: 0, paused: false, resting: false, roaming: false, manualWalking: false, direction: -1, visible: true,
   movementStyle: compareMovement ? comparisonStyle : 'legs', observingMovement: false };
 function stopForegroundProbe() {
   const child=probeProcess; probeProcess=null; if(child) child.kill();
@@ -142,7 +148,7 @@ function startForegroundProbe() {
   const firstSample=new Promise(resolve=>{ready=resolve;});
   const unavailable=()=>{
     if(probeProcess!==child || !win || win.isDestroyed())return;
-    probeKnown=false;refreshAvoidance();
+    probeKnown=false;refreshAvoidance();publish(false);
   };
   child.stdout.setEncoding('utf8');
   child.stdout.on('data',chunk=>{
@@ -158,20 +164,15 @@ function startForegroundProbe() {
           sample.rects.some(r=>!r||!['x','y','width','height'].every(k=>Number.isFinite(r[k]))||r.width<=0||r.height<=0)) throw Error('Invalid window geometry');
         if(sample.pid===0){unavailable();continue;}
         // Include visible content windows and floating dialogs, without reading their content.
-        const rects=sample.rects.filter(r=>r.width>=80&&r.height>=60).flatMap(r=>{
-          if(mac)return [r];
-          // Split physical bounds before DIP conversion for mixed-DPI monitors.
-          return screen.getAllDisplays().map(d=>intersectRect(r,screen.dipToScreenRect(null,d.bounds)))
-            .filter(Boolean).map(part=>screen.screenToDipRect(null,part));
-        });
-        useProtectedRects(rects);ready(true);
+        physicalRects = sample.rects.filter(r => r.width >= 80 && r.height >= 60);
+        useProtectedRects(foregroundBounds(physicalRects));ready(true);
       } catch {unavailable();}
     }
   });
   child.on('error',unavailable);child.on('exit',unavailable);
   return firstSample;
 }
-app.on('before-quit',()=>{clearTimeout(manualWalkTimer);stopForegroundProbe();});
+app.on('before-quit', stopForegroundProbe);
 function keepVisible(point) { return clampPosition(point, screen.getDisplayNearestPoint(point).workArea); }
 function currentArea(bounds = win.getBounds()) { return screen.getDisplayMatching(bounds).workArea; }
 function motionSnapshot(position) {
@@ -261,16 +262,16 @@ function stepMotion(event, delta, walking) {
 }
 function publish(refresh = true, visible = settings.visible) {
   settings.visible = visible;
-  win.webContents.send('pet:settings', { ...settings, motion: motionSnapshot() });
+  win.webContents.send('pet:settings', { ...settings, obscured: autoHidden, motion: motionSnapshot() });
   if (tray && refresh) tray.setContextMenu(menu());
 }
 function change(patch) {
   const preferencesChanged = ['roaming', 'paused'].some(key => Object.hasOwn(patch, key) && patch[key] !== settings[key]);
   const movementStyleChanged = Object.hasOwn(patch, 'movementStyle') && patch.movementStyle !== settings.movementStyle;
+  if (patch.resting !== undefined && patch.resting !== settings.resting) settings.restId++;
+  if (patch.manualWalking) settings.walkId++;
   Object.assign(settings, patch);
-  if(settings.paused||settings.resting||patch.roaming===false) {
-    settings.manualWalking=false;clearTimeout(manualWalkTimer);
-  }
+  if (settings.resting || patch.roaming === false) settings.manualWalking = false;
   if (preferencesChanged && preferencesFile) {
     try { writePreferences(preferencesFile, settings); }
     catch (error) { console.warn('无法保存 Evan 的偏好设置:', error.message); }
@@ -281,9 +282,7 @@ function change(patch) {
 }
 function action(name) {
   if (!Object.hasOwn(labels, name)) return;
-  clearTimeout(manualWalkTimer);
   change({ paused: false, resting: false, manualWalking: name==='walk' });
-  if(name==='walk'&&!settings.observingMovement) manualWalkTimer=setTimeout(()=>change({manualWalking:false}),4500);
   win.webContents.send('pet:action', name);
 }
 function repositionPet() {
@@ -292,8 +291,11 @@ function repositionPet() {
 }
 function finishDesktopDrag() {
   if (!drag) return;
+  const moved = drag.moved;
   drag = null;
-  resetMotion(); savePosition();publish(false);
+  if (moved) { resetMotion(); savePosition(); }
+  else refreshAvoidance();
+  publish(false);
 }
 function showPet() {
   settings.visible=true;
@@ -301,7 +303,7 @@ function showPet() {
   win.showInactive();refreshAvoidance();publish(false,true);
 }
 function hidePet() {
-  stopWalking();settings.manualWalking=false;settings.visible=false;clearTimeout(manualWalkTimer);
+  stopWalking();settings.visible=false;
   refreshAvoidance();win.hide();publish(false);
 }
 function previewWalk() {
@@ -363,12 +365,13 @@ else {
     if (process.platform === 'darwin') { app.dock.hide(); win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); }
     for (const [channel, handler] of Object.entries({
       'pet:drag-start': () => {
-        clearTimeout(manualWalkTimer);settings.manualWalking=false;
-        drag = { cursor: screen.getCursorScreenPoint(), bounds: win.getBounds() }; resetMotion();
+        stopWalking();
+        drag = { cursor: screen.getCursorScreenPoint(), bounds: win.getBounds() };
         refreshAvoidance(); passthrough = false; win.setIgnoreMouseEvents(false);publish(false);
       },
       'pet:drag-move': () => {
         if (!drag) return;
+        if (!drag.moved && settings.manualWalking) change({ manualWalking: false });
         drag.moved = true;
         const cursor = screen.getCursorScreenPoint();
         const point = keepVisible({ x: drag.bounds.x + cursor.x - drag.cursor.x, y: drag.bounds.y + cursor.y - drag.cursor.y });
@@ -383,13 +386,26 @@ else {
           rendererCanAnimate=value;if(!value)stopWalking();refreshAvoidance();publish(false);
         }
       },
+      'pet:walk-finished': (_event, id) => {
+        if (settings.manualWalking && settings.walkId === id && !settings.observingMovement)
+          change({ manualWalking: false });
+      },
+      'pet:rest-finished': (_event, id) => {
+        if (settings.resting && settings.restId === id) change({ resting: false });
+      },
       'pet:stop': stopWalking,
       'pet:menu': () => menu().popup({ window: win })
     })) ipcMain.on(channel, (event, ...args) => {
       if (event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame) handler(event, ...args);
     });
-    screen.on('display-removed', repositionPet);
-    screen.on('display-metrics-changed', repositionPet);
+    function refreshDisplays() {
+      // The foreground process can stay unchanged while its logical bounds move.
+      if (probeKnown && !smoke) protectedRects = foregroundBounds(physicalRects);
+      repositionPet();
+    }
+    screen.on('display-added', refreshDisplays);
+    screen.on('display-removed', refreshDisplays);
+    screen.on('display-metrics-changed', refreshDisplays);
     win.webContents.on('render-process-gone',()=>{rendererCanAnimate=false;stopWalking();refreshAvoidance();});
     win.on('show', () => {settings.visible=true;refreshAvoidance();publish(false);});
     win.on('hide', () => {
@@ -404,18 +420,22 @@ else {
     let readCursor = () => screen.getCursorScreenPoint();
     let lastCursorX, lastCursorY;
     // Hover must still reach the pixel hit test when the native window ignores mouse events.
-    const cursorTimer = setInterval(() => {
+    let cursorTimer;
+    function pollCursor() {
       let point = null;
       if (settings.visible && !autoHidden && !yielding && !drag) {
         const cursor = readCursor(), bounds = win.getContentBounds();
         const x = cursor.x - bounds.x, y = cursor.y - bounds.y;
         if (x >= 0 && y >= 0 && x < bounds.width && y < bounds.height) point = { x, y };
       }
-      if (point?.x === lastCursorX && point?.y === lastCursorY) return;
-      lastCursorX = point?.x; lastCursorY = point?.y;
-      win.webContents.send('pet:cursor', point);
-    }, 16);
-    win.once('closed', () => clearInterval(cursorTimer));
+      if (point?.x !== lastCursorX || point?.y !== lastCursorY) {
+        lastCursorX = point?.x; lastCursorY = point?.y;
+        win.webContents.send('pet:cursor', point);
+      }
+      cursorTimer = setTimeout(pollCursor, point ? 16 : autoHidden ? 100 : 40);
+    }
+    pollCursor();
+    win.once('closed', () => clearTimeout(cursorTimer));
     if (!smoke) startForegroundProbe();
     else if(process.argv.includes('--check-foreground-probe')) {
       const ready=await Promise.race([startForegroundProbe(),new Promise(resolve=>setTimeout(()=>resolve(false),8000))]);

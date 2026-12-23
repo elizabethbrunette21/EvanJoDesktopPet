@@ -10,7 +10,14 @@ module.exports = async ({ win, app, action, change, settings, hidePet, showPet, 
   const media = async reduce => {
     await setReducedMotion(reduce);
     for (let i = 0; i < 20 && (await snapshot()).reduced !== reduce; i++) await delay(50);
-    assert.equal((await snapshot()).reduced, reduce, 'Reduced motion media must update');
+    assert.equal((await snapshot()).reduced, reduce, 'Reduced motion media must update ' +
+      await evaluate("JSON.stringify([matchMedia('(prefers-reduced-motion: reduce)').matches,document.visibilityState,window.petDiagnostics.snapshot()])"));
+  };
+  // Menu commands arrive over IPC, independently of debugger and script commands.
+  const waitForAction = async name => {
+    action(name);
+    for (let i = 0; i < 40 && (await snapshot()).state !== name; i++) await delay(25);
+    assert.equal((await snapshot()).state, name);
   };
   const waitForFrames = async (frames, reason) => {
     for (let i = 0; i < 20 && (await snapshot()).frames <= frames; i++) await delay(100);
@@ -47,6 +54,8 @@ module.exports = async ({ win, app, action, change, settings, hidePet, showPet, 
     assert.equal(settings.roaming,false,'Default companion mode must stay in place');
     assert.equal(win.getOpacity(),1,'Quiet companion must remain visible when there is no protected window');
     action('idle');const quietPosition=win.getPosition();await delay(1600);
+    const idleFrames = (await snapshot()).frames - first.frames;
+    assert.ok(idleFrames > 0 && idleFrames < 45, 'Only the wing tips should need occasional redraws during quiet idle');
     assert.deepEqual(win.getPosition(),quietPosition,'Default idle must not start walking after a short pause');
     assert.equal((await snapshot()).renderState,'idle');
     await evaluate("document.querySelector('#pet').click()");
@@ -126,7 +135,6 @@ module.exports = async ({ win, app, action, change, settings, hidePet, showPet, 
       const check = document.createElement('canvas'); check.width = 240; check.height = 260;
       const ctx = check.getContext('2d', { willReadFrequently: true });
       const render = (movementStyle, clock, phase) => {
-        p.lastKey = null; p.lastSample = null; p.transition = null;
         p.draw('walk', clock, clock, 1, false, { movementStyle, phase, strength: 1, offsetX: 0 });
         ctx.clearRect(0, 0, 240, 260); ctx.drawImage(probe, 0, 0, 240, 260);
         return ctx.getImageData(0, 0, 240, 260).data;
@@ -198,7 +206,7 @@ module.exports = async ({ win, app, action, change, settings, hidePet, showPet, 
       action(name); await delay(180); assert.equal((await snapshot()).state, name);
       fs.writeFileSync(path.join(captureDir, `${name}.png`), (await win.webContents.capturePage()).toPNG());
     }
-    action('idle');
+    await waitForAction('idle');
     await evaluate("document.querySelector('#pet').click()"); await delay(100);
     assert.equal(await evaluate("document.querySelector('#bubble').hidden"), false);
     change({ paused: true }); await delay(100); const paused = await snapshot(); await delay(200);
@@ -242,12 +250,68 @@ module.exports = async ({ win, app, action, change, settings, hidePet, showPet, 
     const mouseInput = (type,x,y,buttons) => win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {
       type,x,y,button:'left',buttons,clickCount:1
     });
+    const clickPet = async () => {
+      await mouseInput('mousePressed', 104, 155, 1);
+      await mouseInput('mouseReleased', 104, 155, 0);
+    };
+    const bubbleVisible = () => evaluate("!document.querySelector('#bubble').hidden");
+    const waitResponse = async phase => {
+      for (let i=0; i<100 && (await snapshot()).response !== phase; i++) await delay(40);
+      const result = await snapshot();
+      assert.equal(result.response, phase, JSON.stringify(result));
+      return result;
+    };
+    change({ roaming: false });
+    action('walk'); await delay(780);
+    const saved = await snapshot(), target = motion.route[0];
+    assert.ok(saved.motion.speed > 0);
+    await clickPet(); await waitResponse('greet');
+    const halted = win.getPosition();
+    await delay(450);
+    const greeting = await snapshot();
+    await clickPet(); await clickPet(); await delay(80);
+    assert.deepEqual(win.getPosition(), halted);
+    assert.equal((await snapshot()).state, greeting.state);
+    assert.ok((await snapshot()).elapsed >= greeting.elapsed, 'Extra clicks must not restart a response');
+    const resumed = await waitResponse(null);
+    assert.equal(resumed.state, 'walk'); assert.ok(resumed.elapsed >= saved.elapsed);
+    assert.equal(await bubbleVisible(), false);
+    assert.equal(settings.manualWalking, true); assert.deepEqual(motion.route[0], target);
+    await delay(350); assert.notDeepEqual(win.getPosition(), halted);
+    for (let i=0; i<60 && settings.manualWalking; i++) await delay(75);
+    assert.equal(settings.manualWalking,false,'A resumed walk must end by its motion clock');
+    for (const name of ['gong', 'skullStaff']) {
+      action(name); await delay(350);
+      const start = (await snapshot()).elapsed;
+      await clickPet(); await waitResponse('greet');
+      assert.equal(await bubbleVisible(), true);
+      const back = await waitResponse(null);
+      assert.equal(back.state, name); assert.ok(back.elapsed >= start && back.elapsed < start + .55);
+    }
+    for (const persistent of [false, true]) {
+      if (persistent) change({ resting: true });
+      else action('sleep');
+      for(let i=0; i<60 && (await snapshot()).state !== 'sleep'; i++) await delay(70);
+      assert.equal((await snapshot()).state, 'sleep');
+      await clickPet();
+      assert.equal((await waitResponse('wake')).state,'sit');
+      assert.equal(await bubbleVisible(),false);
+      await clickPet(); await waitResponse('greet');
+      assert.equal(await bubbleVisible(),true);
+      const end = await waitResponse(null);
+      assert.ok(['idle','sleep'].includes(end.state));
+      await delay(120);
+      assert.equal(settings.resting,persistent && end.state==='sleep');
+      assert.equal((await snapshot()).resting,settings.resting);
+      assert.equal(await bubbleVisible(),false);
+    }
+    change({ roaming: true, resting: false });
     action('walk');
     for(let i=0;i<20&&(await snapshot()).motion.speed<=.5;i++)await delay(30);
     assert.ok((await snapshot()).motion.speed>.5,'Pickup check must interrupt a moving pet');
     await mouseInput('mousePressed',130,180,1);
     await delay(150); const heldPosition = win.getPosition();
-    assert.equal((await snapshot()).motion.speed, 0); assert.equal((await snapshot()).motion.offsetX, 0);
+    assert.equal((await snapshot()).motion.speed, 0); assert.ok(Math.abs((await snapshot()).motion.offsetX) <= .5, 'Pressing must preserve fractional registration');
     await delay(150); assert.deepEqual(win.getPosition(), heldPosition);
     await mouseInput('mouseMoved',147,189,1);
     for(let i=0;i<20&&(await snapshot()).renderState!=='dragged';i++)await delay(30);
@@ -301,7 +365,9 @@ module.exports = async ({ win, app, action, change, settings, hidePet, showPet, 
       win.setPosition(...dropped); await evaluate('window.evan.dragEnd()'); await delay(100);
       assert.equal(settings.roaming,true,'A manual drop must preserve the free-roaming preference');
       assert.equal(win.getOpacity(),0,'Dropping the pet must restore content protection immediately');
-      setProtectedRects([area]); await delay(50);const fullScreenPosition=win.getPosition();await delay(200);
+      setProtectedRects([area]); await delay(50);const fullScreenPosition=win.getPosition();
+      const covered = await snapshot(); await delay(200);
+      assert.equal((await snapshot()).frames, covered.frames, 'A fully obscured pet must stop repainting');
       assert.deepEqual(win.getPosition(),fullScreenPosition,'No free space must pause movement');
       assert.equal(win.getOpacity(),0,'A full reading window must remain unobscured');
       setProtectedRects([]);action('walk');await delay(1000);
@@ -458,7 +524,7 @@ module.exports = async ({ win, app, action, change, settings, hidePet, showPet, 
       }
       console.log('Preview frames:', framesDir);
     }
-    await showForCheck(); action('idle'); await media(true); await delay(150);
+    await showForCheck(); await waitForAction('idle'); await media(true); await delay(150);
     const reduced = await snapshot(), reducedPosition = win.getPosition();
     const reducedPixels=await evaluate("document.querySelector('#sprite').toDataURL()");
     await delay(200);
@@ -466,8 +532,32 @@ module.exports = async ({ win, app, action, change, settings, hidePet, showPet, 
     assert.equal(await evaluate("document.querySelector('#sprite').toDataURL()"),reducedPixels);
     assert.equal((await snapshot()).clock, reduced.clock);
     assert.deepEqual(win.getPosition(), reducedPosition);
+    await clickPet();
+    await waitResponse('greet');
+    assert.equal(await bubbleVisible(), true);
+    await waitResponse(null);
+    assert.equal(await bubbleVisible(), false);
+    const quiet = await snapshot();
+    await delay(220);
+    assert.equal((await snapshot()).clock, quiet.clock);
     await media(false);
-    await waitForFrames(reduced.frames, 'Animation did not resume after reduced motion');
+    await waitForFrames(quiet.frames, 'Animation did not resume after reduced motion');
+    // Emulate moving the same loaded renderer between low, fractional and high-DPI screens.
+    for (const scale of [1, 1.25, 1.5, 2, 1]) {
+      await win.webContents.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {
+        ...SIZE, deviceScaleFactor:scale, mobile:false, dontSetVisibleSize:true
+      });
+      for(let i=0; i<40 && await evaluate("document.querySelector('#sprite').width") !== 240*scale; i++) await delay(25);
+      const metrics = await evaluate(`(() => {
+        const c = document.querySelector('#sprite'), r = c.getBoundingClientRect();
+        const alpha = (x,y) => c.getContext('2d').getImageData(x,y,1,1).data[3];
+        return [devicePixelRatio,c.width,c.height,r.width,r.height,alpha(c.width/2,c.height/2)>240,alpha(0,0)];
+      })()`);
+      assert.deepEqual(metrics,[scale,240*scale,260*scale,192,208,true,0]);
+      await pointerAt(false); await delay(100); assert.equal(getPassthrough(),true);
+      await pointerAt(true); await delay(100); assert.equal(getPassthrough(),false);
+    }
+    await win.webContents.debugger.sendCommand('Emulation.clearDeviceMetricsOverride');
     console.log('Evan motion smoke passed:', JSON.stringify({ clips: first.clips.length, cells: first.cells, captures: captureDir, reducedMotionChecked: true }));
     app.exit(0);
   } catch (error) { console.error(error); app.exit(1); }

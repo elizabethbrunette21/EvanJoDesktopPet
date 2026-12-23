@@ -1,6 +1,7 @@
 const { SIZE, WALK_SPEED } = require('./position.cjs');
 
-const ACCELERATION = 110, CLEARANCE = 12, EPSILON = 1e-7;
+const ACCELERATION = 110, YIELD_SPEED = 54, YIELD_ACCELERATION = 155;
+const CLEARANCE = 12, EPSILON = 1e-7;
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 const distance = (a,b) => Math.hypot(b.x-a.x,b.y-a.y);
 const validRect = r => r && ['x','y','width','height'].every(k => Number.isFinite(r[k])) && r.width > 0 && r.height > 0;
@@ -93,6 +94,18 @@ function segmentClear(a,b,obstacles) {
   });
 }
 
+// While leaving a covering window, avoid crossing another window when a clear exit exists.
+// Keep the previous exit for near ties so small dialog resizes do not reverse the walk.
+function exitTarget(start, g, previous) {
+  const obstacles = g.obstacles.filter(r => !contains(start, r));
+  const candidates = g.regions.map(r => ({
+    x: clamp(start.x, r.left, r.right), y: clamp(start.y, r.top, r.bottom)
+  }));
+  const cost = p => distance(start, p) + (previous ? Math.min(16, distance(p, previous)) : 0);
+  candidates.sort((a, b) => cost(a) - cost(b));
+  return candidates.find(p => segmentClear(start, p, obstacles)) ?? candidates[0];
+}
+
 function corners(regions) {
   const points=new Map();
   for(const r of regions) for(const x of [r.left,r.right]) for(const y of [r.top,r.bottom]) points.set(`${x},${y}`,{x,y});
@@ -126,7 +139,7 @@ class FreeRoamMotion {
   }
   reset(point) {
     this.x=point.x;this.y=point.y;this.velocity=0;this.turn=null;this.route=[];this.escaping=false;this.blocked=false;this.geometryKey=null;
-    this.headingX=this.direction;
+    this.headingX=this.direction;this.lastExit=null;
   }
   stop() { this.velocity=0;this.turn=null; }
   snapshot() {
@@ -152,6 +165,7 @@ class FreeRoamMotion {
   step(delta,walking,area,protectedRects=[]) {
     const key=geometryKey(area,protectedRects);
     if(key!==this.geometryKey) {
+      this.lastExit = this.escaping ? this.route[0] : null;
       this.g=geometry(area,protectedRects);this.geometryKey=key;this.route=[];this.escaping=false;this.stop();
     }
     const g=this.g;
@@ -169,16 +183,24 @@ class FreeRoamMotion {
       this.route=[];this.escaping=false;this.stop();return this.snapshot();
     }
     if(planningBlocked&&!this.escaping) {
-      const targets=g.regions.map(r=>({x:clamp(this.x,r.left,r.right),y:clamp(this.y,r.top,r.bottom)}));
-      targets.sort((a,b)=>distance(this,a)-distance(this,b));this.route=[targets[0]];this.escaping=true;
+      this.route = [exitTarget(this, g, this.lastExit)];
+      this.lastExit = null;
+      this.escaping = true;
     } else if(!this.route.length&&walking) this.route=this.chooseRoute(g);
     if(!this.route.length) {this.stop();return this.snapshot();}
     const target=this.route[0],dx=target.x-this.x,dy=target.y-this.y,length=Math.hypot(dx,dy);
     const direction=Math.abs(dx)>.1?(dx<0?-1:1):this.direction;
     this.direction=direction;
-    const desired=walking?Math.min(WALK_SPEED,Math.sqrt(2*ACCELERATION*length)):0,oldSpeed=this.velocity;
-    this.velocity+=clamp(desired-this.velocity,-ACCELERATION*dt,ACCELERATION*dt);
-    const amount=Math.min(length,(oldSpeed+this.velocity)*.5*dt);
+    const acceleration = this.escaping ? YIELD_ACCELERATION : ACCELERATION;
+    const speed = this.escaping ? YIELD_SPEED : WALK_SPEED;
+    const oldSpeed = this.velocity;
+    // Reserve the distance travelled during this frame before braking into a corner.
+    const halfStep = acceleration * dt * .5;
+    const brakingSpeed = Math.sqrt(halfStep ** 2 + 2 * acceleration * Math.max(0, length - oldSpeed * dt * .5)) - halfStep;
+    const desired = walking ? Math.min(speed, brakingSpeed) : 0;
+    this.velocity += clamp(desired - oldSpeed, -acceleration * dt, acceleration * dt);
+    const amount = walking && length <= halfStep * dt && oldSpeed <= 2 * halfStep
+      ? length : Math.min(length, (oldSpeed + this.velocity) * .5 * dt);
     if(length>EPSILON && amount>0) {
       this.headingX=dx/length;this.x+=this.headingX*amount;this.y+=dy/length*amount;this.distance+=amount;
     }

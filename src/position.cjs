@@ -14,6 +14,13 @@ function intersectRect(a,b) {
   const right=Math.min(a.x+a.width,b.x+b.width),bottom=Math.min(a.y+a.height,b.y+b.height);
   return right>x&&bottom>y?{x,y,width:right-x,height:bottom-y}:null;
 }
+// Clip in physical pixels first. A single DWM window may span displays with different scales.
+function splitScreenRect(rect, displays, toPhysical, toDip) {
+  return displays.flatMap(({ bounds }) => {
+    const part = intersectRect(rect, toPhysical(bounds));
+    return part ? [toDip(part)] : [];
+  });
+}
 function cornerRoamingArea(point, area, size = SIZE) {
   const available = Math.max(0, area.width - size.width);
   const sideRoom = Math.max(0, Math.floor(area.width / 2) - size.width);
@@ -64,4 +71,4 @@ class DesktopMotion {
     return this.snapshot();
   }
 }
-module.exports = { SIZE, clampPosition, validPosition, intersectRect, cornerRoamingArea, insideRoamingArea, DesktopMotion, WALK_SPEED };
+module.exports = { SIZE, clampPosition, validPosition, intersectRect, splitScreenRect, cornerRoamingArea, insideRoamingArea, DesktopMotion, WALK_SPEED };

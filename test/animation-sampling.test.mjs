@@ -1,25 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CLIPS, frameBlendAt, grabAmountAt } from '../src/motion.mjs';
+import { SpritePlayer } from '../src/sprites.mjs';
+import { CLIPS, frameAt, grabAmountAt } from '../src/motion.mjs';
 
-test('姿势采样在关键帧边界连续，敲锣保留击中节奏', () => {
-  for (const name of Object.keys(CLIPS)) {
-    const clip = CLIPS[name], duration = clip.fps ? 1/clip.fps : clip.seconds/clip.frames.length;
-    if (!Number.isFinite(duration)) continue;
-    const end = frameBlendAt(name, duration-1e-8), next = frameBlendAt(name, duration);
-    assert.deepEqual(end.to, next.from, name);
-    assert.ok(end.amount > .999, name); assert.equal(next.amount, 0, name);
+test('每个时间点只取一张完整原画，敲锣保留击中节奏', () => {
+  for (const [name, clip] of Object.entries(CLIPS)) {
+    const duration = clip.fps ? 1 / clip.fps : clip.seconds / clip.frames.length;
+    if (!Number.isFinite(duration)) {
+      assert.equal(frameAt(name, 100), clip.frames[0]);
+      continue;
+    }
+    for (let i = 0; i < clip.frames.length; i++) {
+      assert.equal(frameAt(name, i * duration + 1e-8), clip.frames[i], name);
+      assert.equal(frameAt(name, (i + 1) * duration - 1e-8), clip.frames[i], name);
+    }
+    assert.equal(frameAt(name, duration * clip.frames.length + 1e-8), clip.fps ? clip.frames[0] : clip.frames.at(-1));
   }
-  assert.equal(frameBlendAt('gong', .05).amount, 0);
-  assert.ok(frameBlendAt('gong', 1/6-.025).amount > 0);
-  assert.ok(frameBlendAt('skullStaff', .25).amount > .49);
-});
-test('静态模式及无限悬空动作不生成无效过渡', () => {
-  for (const name of Object.keys(CLIPS)) {
-    const frame = frameBlendAt(name, 100, true);
-    assert.equal(frame.amount, 0); assert.deepEqual(frame.from, CLIPS[name].frames[0]);
-  }
-  assert.equal(frameBlendAt('dragged', 100).amount, 0);
 });
 
 test('拖起、提前放手和落地时重新抓起都从当前高度衔接', () => {
@@ -34,4 +30,28 @@ test('拖起、提前放手和落地时重新抓起都从当前高度衔接', ()
   const regrab = { start: .20, from: grabAmountAt(release, .20), held: true };
   assert.equal(grabAmountAt(regrab, .20), regrab.from);
   assert.equal(grabAmountAt(regrab, .37), 1);
+});
+
+test('切换、中断和转身每帧只画一个不透明姿势，起身顺序与坐下相反', () => {
+  const p = Object.create(SpritePlayer.prototype);
+  const poses = [];
+  p.frames = 0;
+  p.ctx = { clearRect() {} };
+  p.drawPose = (pose, alpha) => {
+    assert.equal(alpha, 1);
+    poses.push(pose.index);
+  };
+  for (const [name, clip] of Object.entries(CLIPS)) {
+    for (let i = 0; i < 50; i++) {
+      const before = poses.length;
+      const t = i / 50 * (Number.isFinite(clip.seconds) ? clip.seconds : 1);
+      p.draw(name, t, t, i < 20 ? -1 : 1);
+      assert.equal(poses.length, before + 1, name);
+    }
+  }
+  poses.length = 0;
+  for (const travel of [{}, {waking:true}, {responsePhase:'wake'}, {responsePhase:'settle'}]) {
+    for (const t of [0, travel.responsePhase ? .51 : 2.2]) p.draw('sit', t, t, 1, false, travel);
+  }
+  assert.deepEqual(poses, [0,1, 1,0, 1,0, 0,1]);
 });

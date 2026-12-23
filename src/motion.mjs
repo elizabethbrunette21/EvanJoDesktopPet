@@ -32,34 +32,46 @@ export function grabAmountAt(grab, clock) {
   const duration = grab.held ? .16 : .24;
   return grab.from + (Number(grab.held) - grab.from) * smoothstep((clock - grab.start) / duration);
 }
-export function frameBlendAt(name, elapsed, still = false) {
-  const clip = CLIPS[name], duration = clip.fps ? 1 / clip.fps : clip.seconds / clip.frames.length;
-  const position = still || !Number.isFinite(duration) ? 0 : Math.max(0, elapsed / duration);
-  const index = clip.fps ? Math.floor(position) % clip.frames.length : Math.min(clip.frames.length - 1, Math.floor(position));
-  const next = clip.fps ? (index + 1) % clip.frames.length : Math.min(index + 1, clip.frames.length - 1);
-  // Keep a clear gong strike, then blend its short follow-through. Slow poses interpolate throughout.
-  const width = name === 'gong' ? .055 / duration : 1;
-  return { from: clip.frames[index], to: clip.frames[next],
-    amount: still ? 0 : smoothstep((position % 1 - (1 - width)) / width) };
-}
-// Most time is quiet companionship; roaming is an explicit opt-in.
+// Daily activity is opt-in for walks. Other gestures only run between quiet intervals.
+const SPECIALS = ['gong', 'skullStaff', 'sleep'];
+const NAP_END = ['sit', 'stretch', 'idle'];
+const WAKE_SECONDS = .65;
+const SETTLE_SECONDS = .55;
+
 export class Behavior {
   constructor(random = Math.random) {
-    Object.assign(this, { random, current: 'idle', elapsed: 0, queue: [], resting: false, paused: false, reduced: false,
-      allowRoaming: false, autoWalking: false, time: 0, specialIndex: 0 });
+    this.random = random;
+    this.current = 'idle';
+    this.elapsed = 0;
+    this.queue = [];
+    this.resting = false;
+    this.paused = false;
+    this.reduced = false;
+    this.allowRoaming = false;
+    this.autoWalking = false;
+    this.time = 0;
+    this.response = null;
+    this.specials = [];
+    this.lastSpecial = null;
     this.nextWalk = 60 + random() * 52;
     this.nextSpecial = 90 + random() * 60;
+    this.nextGesture = 48 + random() * 30;
+    this.idleSeconds = 6 + random() * 4;
   }
   setRoaming(value) {
     if (typeof value !== 'boolean' || this.allowRoaming === value) return;
     this.allowRoaming = value;
     this.nextWalk = this.time + 60 + this.random() * 52;
     if (!value && this.autoWalking) this.play('idle');
+    if (!value && this.response?.resume?.autoWalking) this.response.resume = null;
   }
   play(name) {
     if (!Object.hasOwn(CLIPS, name)) return false;
-    this.current = name; this.elapsed = 0; this.autoWalking = false;
-    this.queue = name === 'sleep' ? ['sit', 'stretch', 'idle'] : ['idle'];
+    this.response = null;
+    this.current = name;
+    this.elapsed = 0;
+    this.autoWalking = false;
+    this.queue = name === 'sleep' ? [...NAP_END] : [];
     return true;
   }
   setRest(value) {
@@ -68,32 +80,95 @@ export class Behavior {
     this.play(value ? 'sit' : 'stretch');
     if (value) this.queue = ['sleep'];
   }
+  get manualWalkPending() {
+    const active = this.response ? this.response.resume : this;
+    return active?.current === 'walk' && !active.autoWalking;
+  }
+  respond(name) {
+    if (this.response || this.paused || !['wave', 'look', 'listen'].includes(name)) return false;
+    const sleeping = this.resting || this.current === 'sleep' || this.queue[0] === 'sleep';
+    const resume = ['walk', 'gong', 'skullStaff'].includes(this.current)
+      ? { current: this.current, elapsed: this.elapsed, queue: this.queue, autoWalking: this.autoWalking }
+      : null;
+    this.play(sleeping ? 'sit' : name);
+    this.response = { phase: sleeping ? 'wake' : 'greet', name, sleeping, resume };
+    return true;
+  }
+  advanceResponse() {
+    const reply = this.response;
+    if (reply.phase === 'wake') {
+      this.current = reply.name;
+      reply.phase = 'greet';
+      return;
+    }
+    if (reply.phase === 'greet' && reply.sleeping && this.random() < .5) {
+      this.current = 'sit';
+      reply.phase = 'settle';
+      return;
+    }
+    this.response = null;
+    if (reply.phase === 'settle') {
+      this.current = 'sleep';
+      this.queue = this.resting ? [] : [...NAP_END];
+    } else if (reply.resume) {
+      this.current = reply.resume.current;
+      this.elapsed += reply.resume.elapsed;
+      this.autoWalking = reply.resume.autoWalking;
+      this.queue = reply.resume.queue;
+    } else {
+      this.resting = false;
+      this.current = 'idle';
+      this.queue = [];
+    }
+  }
+  nextActivity() {
+    if (this.allowRoaming && this.time >= this.nextWalk) {
+      this.nextWalk = this.time + 60 + this.random() * 52;
+      this.autoWalking = true;
+      return 'walk';
+    }
+    if (this.time >= this.nextSpecial) {
+      this.nextSpecial = this.time + 90 + this.random() * 60;
+      if (!this.specials.length) this.specials = [...SPECIALS];
+      const choices = this.specials.filter(name => name !== this.lastSpecial);
+      const next = choices[Math.floor(this.random() * choices.length)];
+      this.specials.splice(this.specials.indexOf(next), 1);
+      this.lastSpecial = next;
+      if (next === 'sleep') {
+        this.queue = ['sleep', ...NAP_END];
+        return 'sit';
+      }
+      return next;
+    }
+    if (this.time >= this.nextGesture) {
+      this.nextGesture = this.time + 48 + this.random() * 30;
+      return this.random() < .5 ? 'look' : 'tilt';
+    }
+    return 'blink';
+  }
+  get duration() {
+    if (this.response?.phase === 'wake') return WAKE_SECONDS;
+    if (this.response?.phase === 'settle') return SETTLE_SECONDS;
+    return this.current === 'idle' ? this.idleSeconds : CLIPS[this.current].seconds;
+  }
   tick(delta) {
-    if (this.paused || this.reduced || !Number.isFinite(delta) || delta <= 0) return;
-    // A long scheduling stall must not replay a whole sequence when the window resumes.
+    if (this.paused || (this.reduced && !this.response) || !Number.isFinite(delta) || delta <= 0) return;
     const step = Math.min(delta, .25);
     this.elapsed += step;
-    if (!this.resting) this.time += step;
-    if (this.resting && this.current === 'sleep') { this.elapsed = Math.min(this.elapsed, 3); return; }
-    while (this.elapsed >= CLIPS[this.current].seconds) {
-      this.elapsed -= CLIPS[this.current].seconds;
-      let next = this.queue.shift();
-      if (!next) {
-        next = 'idle';
-        if (this.current === 'idle') {
-          if (this.allowRoaming && this.time >= this.nextWalk) {
-            next = 'walk';
-            this.autoWalking = true;
-            this.nextWalk = this.time + 60 + this.random() * 52;
-          } else if (this.time >= this.nextSpecial) {
-            next = ['gong', 'skullStaff', 'sleep'][this.specialIndex++ % 3];
-            this.nextSpecial = this.time + 90 + this.random() * 60;
-            if (next === 'sleep') { next = 'sit'; this.queue.push('sleep', 'sit', 'stretch', 'idle'); }
-          } else next = 'blink';
-        }
+    if (!this.resting && !this.response) this.time += step;
+    if (this.resting && this.current === 'sleep') {
+      this.elapsed = Math.min(this.elapsed, 3);
+      return;
+    }
+    while (this.elapsed >= this.duration) {
+      this.elapsed -= this.duration;
+      if (this.response) {
+        this.advanceResponse();
+      } else {
+        this.autoWalking = false;
+        this.current = this.queue.shift() ?? (this.current === 'idle' ? this.nextActivity() : 'idle');
       }
-      if (next !== 'walk') this.autoWalking = false;
-      this.current = next;
+      if (this.current === 'idle') this.idleSeconds = 6 + this.random() * 4;
     }
   }
 }

@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { SIZE, clampPosition, validPosition, intersectRect, cornerRoamingArea, insideRoamingArea, DesktopMotion, WALK_SPEED } = require('../src/position.cjs');
+const { SIZE, clampPosition, validPosition, intersectRect, splitScreenRect, cornerRoamingArea, insideRoamingArea, DesktopMotion, WALK_SPEED } = require('../src/position.cjs');
 
 test('跨屏窗口按物理显示器拆分，负坐标和相接边缘不产生虚假覆盖',()=>{
   const window={x:-200,y:50,width:500,height:400};
@@ -136,4 +136,23 @@ test('转身中停止移动会落定朝向，不会把休息动作卡成侧身�
   assert.equal(m.snapshot().turning, false); assert.equal(m.snapshot().speed, 0);
   assert.equal(Math.abs(m.snapshot().facing), 1);
   const x = m.x; m.step(.02, false, area); assert.equal(m.x, x);
+});
+
+test('跨屏的物理窗口按显示器分片再换算，拔除负坐标屏后不残留保护区', () => {
+  for (const scale of [1, 1.25, 1.5, 2]) {
+    const left = { bounds: { x: -1280, y: 0, width: 1280, height: 800 } };
+    const right = { bounds: { x: 0, y: 0, width: 1440, height: 900 } };
+    const physical = { x: -200 * scale, y: 100 * scale, width: 200 * scale + 600, height: 400 * scale };
+    const convert = (r, factor) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v * factor]));
+    const clip = displays => splitScreenRect(physical, displays,
+      r => convert(r, r.x < 0 ? scale : 2),
+      r => {
+        assert.ok(r.x >= 0 || r.x + r.width <= 0);
+        return convert(r, r.x < 0 ? 1 / scale : .5);
+      });
+    const rightPart = { x: 0, y: 50 * scale, width: 300, height: 200 * scale };
+    assert.deepEqual(clip([left, right]), [{ x: -200, y: 100, width: 200, height: 400 }, rightPart]);
+    assert.deepEqual(clip([right]), [rightPart]);
+    assert.deepEqual(clampPosition({ x: -680, y: 250 }, right.bounds), { x: 0, y: 250 });
+  }
 });

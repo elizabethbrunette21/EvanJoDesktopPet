@@ -189,3 +189,32 @@ test('固定正脸的反向起步和路径转折无需镜像停顿',()=>{
   assert.ok(next.x<100.01);assert.ok(next.speed>0);assert.equal(next.turning,false);
 });
 function distance(a,b){return Math.hypot(a.x-b.x,a.y-b.y);}
+
+test('长距离让路比散步快，仍从静止逐步加速，抵达后收步', () => {
+  const area = {x:0,y:0,width:1400,height:1000};
+  const rect = {x:300,y:200,width:700,height:500};
+  const m = new FreeRoamMotion({x:400,y:300});
+  let peak = 0, last = 0, elapsed = 0;
+  for (;elapsed < 10; elapsed += 1/60) {
+    const s = m.step(1/60, true, area, [rect]);
+    peak = Math.max(peak, s.speed);
+    assert.ok(Math.abs(s.speed - last) <= 155/60 + .001, [last,s.speed]);
+    last = s.speed;
+    if (!m.escaping) break;
+  }
+  assert.ok(peak > 30 && peak <= 54);
+  assert.ok(elapsed < 7);
+  assert.equal(last, 0);
+  assert.equal(m.x, 79);
+});
+
+test('两个出口距离接近时，前台窗口轻微移动不会令让路来回掉头', () => {
+  const area = {x:0,y:0,width:1600,height:920};
+  const rect = {x:520,y:0,width:460,height:920};
+  const m = new FreeRoamMotion({x:645,y:300});
+  m.step(1/60,true,area,[rect]);
+  assert.ok(m.route[0].x < m.x);
+  const next = m.step(1/60,true,area,[{...rect,x:515}]);
+  assert.equal(next.direction,-1);
+  assert.ok(m.route[0].x < m.x);
+});

@@ -7,10 +7,10 @@ const behavior = new Behavior(), player = new SpritePlayer(document.querySelecto
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 let settings = { paused: false, resting: false, visible: true, direction: -1, roaming: false, manualWalking: false,
   movementStyle: 'legs', observingMovement: false };
-let pointer = null, moved = false, timer, phraseIndex = 0, raf = 0, lastTime = null, clock = 0, loaded = false, running = false, generation = 0;
+let pointer = null, moved = false, skipClick = false, timer, raf = 0, lastTime = null, clock = 0, loaded = false, running = false;
 let travel = { offsetX: 0, offsetY: 0, speed: 0, distance: 0, direction: -1, facing: -1, turning: false, blocked: false, yielding:false, x: 0, y: 0 };
 let mouse, passthrough, animationAvailable, motionFailed = false;
-let legStrength = 0, grab = null;
+let legStrength = 0, grab = null, pendingWalkId = null;
 function updatePassthrough() {
   const next = !pointer && (!mouse || !player.hitTest(mouse.x, mouse.y));
   if (next !== passthrough) { passthrough = next; window.evan.setPassthrough(next); }
@@ -27,72 +27,120 @@ const stepper = new MotionStepper(async (delta, walking) => {
 });
 function draw(still = false) {
   const start = performance.now();
+  player.resize();
   const moving = travel.speed > .5 || legStrength > .015;
-  const wantsWalk = moving && behavior.current !== 'dragged' ? 'walk' : behavior.current;
+  const wantsWalk = travel.yielding || (moving && !behavior.response && behavior.current !== 'dragged')
+    ? 'walk' : still && behavior.resting && !behavior.response ? 'sleep' : behavior.current;
   const state = wantsWalk === 'walk' && !settings.roaming && !settings.manualWalking &&
     !travel.yielding && !pointer?.walking ? 'idle' : wantsWalk;
   const grabAmount = grabAmountAt(grab, clock);
   if (grab && !grab.held && grabAmount === 0 && (legStrength === 0 || state === 'walk')) grab = null;
   // The source art faces screen left before mirroring.
   player.draw(state, behavior.elapsed, clock, -travel.direction, still, {
-    ...travel, movementStyle: settings.movementStyle,
+    ...travel, movementStyle: settings.movementStyle, responsePhase: behavior.response?.phase,
+    waking: behavior.current === 'sit' && behavior.queue[0] === 'stretch',
     phase: travel.distance / (settings.movementStyle === 'legs' ? WHOLE_LEG_STEP_DISTANCE : 20) * Math.PI * 2,
     strength: legStrength, grabAmount: grab ? grabAmount : undefined
   });
+  bubble.hidden = behavior.response?.phase !== 'greet' || travel.yielding;
   record(drawTimes, performance.now() - start);
   pet.dataset.state = behavior.current; pet.dataset.renderState = state; pet.dataset.frames = String(player.frames);
   const hitStart = performance.now(); updatePassthrough(); record(hitTimes, performance.now() - hitStart);
 }
+function scheduleFrame() {
+  // Only the wing tips move at rest. Keep the native refresh rate for stepping and close contact.
+  const quiet = !pointer && !grab && !travel.yielding && !travel.speed && !legStrength;
+  if (quiet && behavior.resting && behavior.current === 'sleep' && behavior.elapsed >= 3) {
+    // Sustained rest holds the same key until an input or settings change wakes it.
+    invalidateFrame();
+    return;
+  }
+  const delay = reduced.matches ? 100 : quiet && behavior.current === 'idle' ? 80 :
+    quiet && behavior.current === 'sleep' && behavior.elapsed > 1.6 ? 160 : 0;
+  if (delay) timer = setTimeout(() => frame(performance.now()), delay);
+  else raf = requestAnimationFrame(frame);
+}
 function frame(time) {
-  raf = 0;
-  const token = generation;
-  const delta = lastTime === null ? 0 : Math.min((time - lastTime) / 1000, .05);
+  // Chromium may update matches before dispatching the media-query change event.
+  if (behavior.reduced !== reduced.matches) { invalidateFrame(); syncLoop(); return; }
+  const delta = lastTime === null ? 0 : Math.max(0, Math.min((time - lastTime) / 1000, .25));
   if (lastTime !== null) record(frameTimes, time - lastTime);
   lastTime = time; clock += delta;
-  // The comparison session holds only walking; manual actions and rest keep their normal lifecycle.
-  if (settings.observingMovement && behavior.current === 'walk' && !behavior.paused && !behavior.reduced) {
-    behavior.elapsed = (behavior.elapsed + delta) % CLIPS.walk.seconds;
-  } else behavior.tick(delta);
-  const walking = !pointer && (travel.yielding || (behavior.current === 'walk' && (settings.roaming||settings.manualWalking)));
-  if (!pointer && (walking || travel.speed > 0 || travel.turning)) stepper.request(delta, walking);
+  const wasResting = behavior.resting;
+  if (!travel.yielding && (!pointer || behavior.response)) {
+    if (settings.observingMovement && behavior.current === 'walk' && !behavior.reduced) {
+      behavior.elapsed = (behavior.elapsed + delta) % CLIPS.walk.seconds;
+    } else behavior.tick(delta);
+  }
+  if (wasResting && !behavior.resting) window.evan.finishRest(settings.restId);
+  const walking = travel.yielding || (behavior.current === 'walk' && (settings.roaming || settings.manualWalking));
+  if (!pointer && !reduced.matches && (walking || travel.speed > 0 || travel.turning)) stepper.request(delta, walking);
+  if (pendingWalkId !== null && !behavior.manualWalkPending && !travel.speed && !travel.yielding) {
+    window.evan.finishWalk(pendingWalkId);
+    pendingWalkId = null;
+  }
   const strength = Math.min(1, travel.speed / 25);
-  legStrength += (strength - legStrength) * -Math.expm1(-delta / .045);
+  legStrength += (strength - legStrength) * -Math.expm1(-delta / .065);
   if (strength === 0 && legStrength <= .015) legStrength = 0;
-  if (token !== generation || !running) return;
-  draw(); raf = requestAnimationFrame(frame);
+  draw(reduced.matches);
+  if (behavior.reduced && !behavior.response) invalidateFrame();
+  else scheduleFrame();
 }
 function syncLoop() {
   behavior.paused = settings.paused; behavior.reduced = reduced.matches;
-  const available=loaded&&settings.visible&&!settings.paused&&!reduced.matches&&!motionFailed;
-  if(available!==animationAvailable){animationAvailable=available;window.evan.setAnimationAvailable(available);}
+  const active = loaded && settings.visible && !settings.paused && !motionFailed;
+  const available = active && !reduced.matches;
+  // A covered window can still walk out as soon as the foreground leaves a safe opening.
+  if (available !== animationAvailable) {
+    animationAvailable = available;
+    window.evan.setAnimationAvailable(available);
+  }
   if (!loaded) return;
-  const animate = settings.visible && !settings.paused && !reduced.matches && !motionFailed;
-  if (!animate) {
-    generation++; stepper.reset(); running = false; cancelAnimationFrame(raf); raf = 0; lastTime = null; window.evan.stop();
-    // Pausing holds the exact rendered pose; only reduced motion deliberately chooses a static pose.
-    if (reduced.matches && settings.visible && !settings.paused) draw(true);
-  } else if (!running) { generation++; running = true; lastTime = null; raf = requestAnimationFrame(frame); }
+  if (!active || settings.obscured || (reduced.matches && !behavior.response)) {
+    invalidateFrame();
+    window.evan.stop();
+    if (active && reduced.matches && !settings.obscured) draw(true);
+  } else if (!running) {
+    running = true;
+    raf = requestAnimationFrame(frame);
+  }
 }
 function invalidateFrame() {
-  generation++; stepper.reset(); cancelAnimationFrame(raf); raf = 0; running = false; lastTime = null;
+  stepper.reset(); clearTimeout(timer); cancelAnimationFrame(raf); running = false; lastTime = null;
+}
+function showAction() {
+  invalidateFrame();
+  window.evan.stop(); travel = { ...travel, speed: 0, turning: false }; legStrength = 0;
+  if (loaded) draw(reduced.matches);
+  syncLoop();
 }
 function action(name) {
   if (settings.resting || !behavior.play(name)) return;
-  invalidateFrame();
-  window.evan.stop(); travel = { ...travel, speed: 0, turning: false }; legStrength = 0;
-  if (loaded) draw(reduced.matches); syncLoop();
+  pendingWalkId = name === 'walk' ? settings.walkId : null;
+  showAction();
 }
+const replies = [
+  ['wave', '嗯，我在。'], ['listen', '说吧，我听着。'], ['look', '在找我？'],
+  ['listen', '你忙，我陪着。'], ['wave', '又见面了。']
+];
+const greetings = { walk: '等我一下。', gong: '锣声太响了？', skullStaff: '想看我的法杖？' };
+let lastReply;
 function greet() {
-  if (settings.resting) return;
-  bubble.textContent = ['我在。', '嗯？是在叫我吗。', '陪你待一会儿。'][phraseIndex++ % 3];
-  bubble.hidden = false; action(phraseIndex % 2 ? 'wave' : 'look');
-  clearTimeout(timer); timer = setTimeout(() => { bubble.hidden = true; }, 2200);
+  if (behavior.response || settings.paused || travel.yielding) return;
+  const choices = replies.filter(reply => reply !== lastReply);
+  const reply = choices[Math.floor(Math.random() * choices.length)];
+  const previous = behavior.current;
+  if (!behavior.respond(reply[0])) return;
+  lastReply = reply;
+  bubble.textContent = behavior.response.sleeping ? '……你叫我？' : greetings[previous] ?? reply[1];
+  showAction();
 }
 pet.addEventListener('pointerdown', event => {
   if (event.button !== 0) return;
-  invalidateFrame();
+  skipClick = !!behavior.response;
+  if (!skipClick) invalidateFrame();
   pointer = { id: event.pointerId, x: event.screenX, y: event.screenY, walking: player.lastSample?.state === 'walk' }; moved = false;
-  pet.setPointerCapture(event.pointerId); window.evan.dragStart(); travel = { ...travel, offsetX: 0, offsetY: 0, speed: 0, turning: false };
+  pet.setPointerCapture(event.pointerId); window.evan.dragStart(); travel = { ...travel, speed: 0, turning: false };
   updatePassthrough();
   syncLoop();
 });
@@ -103,6 +151,8 @@ pet.addEventListener('pointermove', event => {
     if (!settings.resting) {
       grab = { from: grabAmountAt(grab, clock), start: clock, held: true };
       behavior.play('dragged');
+      travel = { ...travel, offsetX: 0, offsetY: 0 };
+      invalidateFrame(); syncLoop();
       if (loaded && reduced.matches) draw(true);
     }
   }
@@ -110,8 +160,8 @@ pet.addEventListener('pointermove', event => {
 });
 function finishDrag(cancelled = false) {
   if (!pointer) return;
-  invalidateFrame();
-  pointer = null; window.evan.dragEnd(); travel = { ...travel, offsetX: 0, offsetY: 0, speed: 0, turning: false };
+  if (moved || !skipClick) invalidateFrame();
+  pointer = null; window.evan.dragEnd();
   if (moved && grab?.held) {
     grab = { from: grabAmountAt(grab, clock), start: clock, held: false };
     if (!settings.resting) behavior.play('idle');
@@ -124,7 +174,7 @@ pet.addEventListener('pointerup', () => finishDrag());
 pet.addEventListener('pointercancel', () => finishDrag(true));
 pet.addEventListener('lostpointercapture', () => finishDrag(true));
 window.addEventListener('blur', () => finishDrag(true));
-pet.addEventListener('click', () => { if (!moved) greet(); moved = false; });
+pet.addEventListener('click', () => { if (!moved && !skipClick) greet(); moved = skipClick = false; });
 pet.addEventListener('contextmenu', event => { event.preventDefault(); window.evan.menu(); });
 window.evan.onCursor(point => { mouse = point; updatePassthrough(); });
 window.evan.onSettings(value => {
@@ -132,16 +182,33 @@ window.evan.onSettings(value => {
   if (value.resting !== settings.resting || value.roaming !== settings.roaming ||
       value.manualWalking !== settings.manualWalking || value.movementStyle !== settings.movementStyle || value.observingMovement !== settings.observingMovement ||
       value.motion?.yielding !== travel.yielding) invalidateFrame();
+  if (settings.obscured && !value.obscured && !reduced.matches && !pointer)
+    pet.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: 'ease-out' });
+  if (settings.manualWalking && !value.manualWalking) {
+    pendingWalkId = null;
+    if (behavior.manualWalkPending) {
+      if (behavior.response) behavior.response.resume = null;
+      else behavior.play('idle');
+    }
+  }
   settings = value;
   behavior.setRoaming(value.roaming);
   if (value.motion && !pointer) travel = value.motion;
   if (value.resting !== wasResting) behavior.setRest(value.resting);
   syncLoop();
 });
-window.evan.onAction(action); reduced.addEventListener('change', syncLoop);
+window.evan.onAction(action);
+reduced.addEventListener('change', () => { invalidateFrame(); syncLoop(); });
+// Also refresh the canvas when crossing screens while paused or using reduced motion.
+const displayObserver = new ResizeObserver(() => {
+  if (loaded && player.resize()) draw(reduced.matches);
+});
 try {
-  await player.load(); loaded = true; status.hidden = true; pet.dataset.ready = 'true';
+  await player.load();
+  displayObserver.observe(player.canvas, { box: 'device-pixel-content-box' });
+  loaded = true; status.hidden = true; pet.dataset.ready = 'true';
   window.petDiagnostics = { resetTiming: () => { for (const values of [drawTimes, frameTimes, stepTimes, hitTimes]) values.length = 0; }, snapshot: () => ({ state: behavior.current, renderState: pet.dataset.renderState, elapsed: behavior.elapsed, frames: player.frames,
+    response: behavior.response?.phase ?? null, resting: behavior.resting, obscured: settings.obscured,
     ready: loaded, sheets: player.sheets.size, paused: behavior.paused, reduced: behavior.reduced, visible: settings.visible, clock,
     movementStyle: settings.movementStyle, observingMovement: settings.observingMovement, manualWalking: settings.manualWalking, passthrough,
     renderFacing: -player.lastSample?.direction, grabAmount: player.lastSample?.travel.grabAmount ?? 0,

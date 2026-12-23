@@ -56,3 +56,51 @@ export function drawBlink(ctx, rig, width, height, scale, elapsed) {
   }
   ctx.restore();
 }
+
+// The raised sleeves in activities.png surround a long closed-eye pose.
+// Restore open eyes in the in-memory atlas using skin immediately above and below each lid.
+export function openStretchEyes(ctx) {
+  for (const [x, y] of [[512, 488], [559, 497]]) {
+    const patch = ctx.getImageData(x - 15, y - 9, 30, 19);
+    const data = patch.data;
+    for (let col = 0; col < patch.width; col++) {
+      const top = col * 4, bottom = top + 18 * patch.width * 4;
+      for (let row = 1; row < 18; row++) {
+        const i = top + row * patch.width * 4;
+        if (data[i] < 110 || data[i] - data[i + 1] < 45) continue;
+        for (let c = 0; c < 3; c++)
+          data[i + c] = data[top + c] + (data[bottom + c] - data[top + c]) * row / 18;
+      }
+    }
+    ctx.putImageData(patch, x - 15, y - 9);
+    ctx.fillStyle = '#a11d20';
+    ctx.beginPath();
+    ctx.ellipse(x, y, 8, 14, .16, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+// Move the two solid ovals over their existing skin patches. The left fringe occludes the eye.
+export function drawGaze(ctx, rig, width, height, scale, elapsed) {
+  const look = smoothstep(elapsed / .28) - 2 * smoothstep((elapsed - .72) / .32)
+    + smoothstep((elapsed - 1.68) / .32);
+  if (!look) return;
+  ctx.save();
+  ctx.translate(-width / 2, -height);
+  ctx.scale(scale, scale);
+  for (const { skin, x, y } of rig) ctx.drawImage(skin, x, y);
+  ctx.translate(rig[0].x - EYES[0].x, rig[0].y - EYES[0].y);
+  ctx.beginPath();
+  ctx.moveTo(388, 580);
+  ctx.quadraticCurveTo(378, 649, 352, 690);
+  ctx.lineTo(680, 690);
+  ctx.lineTo(680, 580);
+  ctx.clip();
+  ctx.fillStyle = '#a11d20';
+  for (const x of [379, 598]) {
+    ctx.beginPath();
+    ctx.ellipse(x + 18 * look, 635, 33, 49, 0, 0, 2 * Math.PI);
+    ctx.fill();
+  }
+  ctx.restore();
+}

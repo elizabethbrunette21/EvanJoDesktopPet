@@ -17,15 +17,26 @@ module.exports = async ({ win, captureDir }) => {
     const difference=(a,b)=>a.reduce((n,v,i)=>n+(v!==b[i]),0);
     player.draw('idle',0,0,1,false,travel); const idle=image();
     player.draw('walk',0,0,1,false,travel); const start=image();
-    player.draw('walk',.3,.31,1,false,travel); const settled=image();
-    // Ignore the gently moving wing tips; the face and all whole legs stay registered.
-    const faceAlpha = () => ctx.getImageData(canvas.width/2,canvas.height*.52,1,1).data[3];
-    player.draw('wave',0,.32,1,false,travel); const waveStart=image();
-    player.draw('wave',.09,.41,1,false,travel); const midpointAlpha=faceAlpha();
-    const interrupted=image(); player.draw('sleep',0,.42,1,false,travel); const nextStart=image();
-    player.draw('sleep',.5,.92,1,true,travel); const reducedTransition=player.transition;
+    // Compare each interrupted frame against the same pose with no prior canvas content.
+    const samples = [['wave',0],['wave',.08],['sit',.38],['sit',.43],['sleep',.74],
+      ['sleep',.82],['turn',.54],['turn',.58],['stretch',.45],['stretch',.49],
+      ['gong',.15],['sleep',.5,true],['walk',.1,false,-1],['walk',.12,false,1]];
+    const singlePose = [];
+    const isolated = new SpritePlayer(document.createElement('canvas'));
+    Object.assign(isolated, {sheets:player.sheets, displayScale:player.displayScale, generatedLegRigV9:player.generatedLegRigV9});
+    // Use the same canvas readback path as the live player before comparing samples.
+    isolated.draw('idle',0,0,1,false,travel);
+    isolated.ctx.getImageData(0,0,canvas.width,canvas.height);
+    for (const [state,elapsed,still=false,dir=1] of samples) {
+      const args=[state,elapsed,1,dir,still,travel];
+      player.draw(...args);
+      isolated.lastSample = null;
+      isolated.ctx.clearRect(0,0,240,260);
+      isolated.draw(...args);
+      const pixels=isolated.ctx.getImageData(0,0,canvas.width,canvas.height).data;
+      singlePose.push({state,changed:difference(image(),pixels),face:ctx.getImageData(canvas.width/2,canvas.height*.52,1,1).data[3]});
+    }
     const pose=(state,elapsed,clock=1)=>{
-      player.lastSample=null;player.lastKey=null;player.transition=null;
       player.draw(state,elapsed,clock,-1,false,travel);return image();
     };
     const idleFace=pose('idle',0),halfBlink=pose('blink',.13),afterBlink=pose('blink',.32);
@@ -59,7 +70,6 @@ module.exports = async ({ win, captureDir }) => {
     for(let index=0;index<4;index++)pose('gong',index/6+.02,0);
     player.drawPose=originalDrawPose;
     const gaitFrame=(phase,strength=1,headingX=1)=>{
-      player.lastSample=null;player.lastKey=null;player.transition=null;
       player.draw('walk',0,0,1,false,{...travel,phase,strength,headingX});return image();
     };
     // Compare full walking strength with idle at the same clock and with both legs grounded.
@@ -126,7 +136,7 @@ module.exports = async ({ win, captureDir }) => {
     gaitFrame(Math.PI);
     const facingLeft=eyeCenterX();
     player.draw('walk',.25,.25,-1,false,{...travel,phase:Math.PI,strength:1,headingX:1});
-    const facingRight=eyeCenterX(), turnTransition=player.transition;
+    const facingRight=eyeCenterX();
     const stride={...travel,phase:Math.PI,strength:.75};
     player.draw('walk',0,1,-1,false,stride);
     const beforeGrab=image();
@@ -151,7 +161,6 @@ module.exports = async ({ win, captureDir }) => {
     const out=document.createElement('canvas');out.width=960;out.height=300;const c=out.getContext('2d'),frames=[];
     if (${recordGait}) {
       let distance=0,position=0;
-      player.lastSample=null;player.lastKey=null;player.transition=null;
       for(let i=0;i<300;i++) {
         const t=i/60, elapsed=(${recordShortSteps}?i%150:i)/60;
         const walkEnd=${recordShortSteps}?2.3:3.4, walking=elapsed>=.3&&elapsed<walkEnd;
@@ -180,10 +189,9 @@ module.exports = async ({ win, captureDir }) => {
       }
     }
     const registration=Object.fromEntries([...player.sheets].map(([key,s])=>[key,s.cells.map(r=>({x:r.anchorX,width:r.width,height:r.height}))]));
-    canvas.remove(); return {entryChanges:difference(idle,start),waveEntryChanges:difference(settled,waveStart),
-      interruptionChanges:difference(interrupted,nextStart),midpointAlpha,reducedTransition,
+    canvas.remove(); return {entryChanges:difference(idle,start),singlePose,
       blinkChanges,blinkOutside,blinkHeadOutside,blinkOutsideExamples,blinkReturn,staff,gongSources,gait,rootMinAlpha,
-      facingLeft,facingRight,turnTransition,grabEntryChanges,dropEntryChanges,dropEndChanges,liftedBy,hit,walkSizing,registration,frames};
+      facingLeft,facingRight,grabEntryChanges,dropEntryChanges,dropEndChanges,liftedBy,hit,walkSizing,registration,frames};
   })()`);
   if (record) {
     const directory=path.join(captureDir,recordShortSteps?'walk-size':recordGait?'walk-grab-v17':'animation-polish-v16');fs.mkdirSync(directory,{recursive:true});
@@ -192,10 +200,10 @@ module.exports = async ({ win, captureDir }) => {
   }
   const {frames,...checks}=result; console.log('Animation continuity:',JSON.stringify(checks));
   assert.equal(result.entryChanges,0,'Walking starts from the exact visible pose');
-  assert.equal(result.waveEntryChanges,0,'State transitions start from the current composite');
-  assert.equal(result.interruptionChanges,0,'An interrupted fade must not jump to its previous target');
-  assert.ok(result.midpointAlpha>=254,'The common face must stay opaque within 8-bit blend rounding');
-  assert.equal(result.reducedTransition,null,'Reduced motion must not retain a fade');
+  for (const {state,changed,face} of result.singlePose) {
+    assert.equal(changed,0,state+' must not retain pixels from a prior pose');
+    assert.ok(face>=250,state+' must keep the center opaque within canvas filtering tolerance');
+  }
   assert.ok(result.blinkChanges>0,'Blink must move the eyelids');
   assert.equal(result.blinkHeadOutside,0,`Blink must stay inside the eye patches: ${JSON.stringify(result.blinkOutsideExamples)}`);
   // Drawing the eyelids can change rasterized coverage on a few distant silhouette edges.
@@ -213,7 +221,6 @@ module.exports = async ({ win, captureDir }) => {
   }
   assert.ok(result.rootMinAlpha>=250,'Cloth must cover both upper leg openings through the stride in either direction');
   assert.ok(result.facingLeft<117&&result.facingRight>123,'The two eye positions must follow the walking direction');
-  assert.equal(result.turnTransition,null,'A walking reversal must not blend both faces together');
   assert.deepEqual(result.walkSizing,{heightRatio:1,groundShift:0,upperChanges:0},
     'Walking must preserve the standing height, ground line and upper body');
   assert.equal(result.grabEntryChanges,0,'Pickup starts from the visible mid-stride pose');

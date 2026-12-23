@@ -29,7 +29,6 @@ module.exports = async ({ win, app, captureDir }) => {
     const check = document.createElement('canvas'); check.width = 240; check.height = 260;
     const ctx = check.getContext('2d', { willReadFrequently: true });
     const render = (state, clock, style = 'legs', phase = 0) => {
-      p.lastKey = null; p.lastSample = null; p.transition = null;
       p.draw(state, .15, clock, 1, false, { movementStyle: style, phase, strength: 1, offsetX: 0 });
       ctx.clearRect(0,0,240,260); ctx.drawImage(probe,0,0,240,260);
       return ctx.getImageData(0,0,240,260).data;
