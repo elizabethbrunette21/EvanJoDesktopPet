@@ -282,7 +282,9 @@ function change(patch) {
   Object.assign(settings, patch);
   if (settings.resting || patch.roaming === false) settings.manualWalking = false;
   if (resize) {
-    const previous = win.getBounds();
+    // A Windows frame may enclose an extra DIP at fractional screen positions.
+    // Use the chosen size so that resizing never moves the feet by that amount.
+    const previous = { ...win.getContentBounds(), ...petSize };
     petSize = sizeFor(settings.scale);
     const next = resizedBounds(previous, petSize, currentArea(previous));
     win.setBounds(next, false);

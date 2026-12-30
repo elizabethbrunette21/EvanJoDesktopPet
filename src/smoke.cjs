@@ -73,8 +73,18 @@ module.exports = async ({ win, app, openSettings, preferencesFile, action, chang
       bounds:win.getBounds(), content:win.getContentBounds(),
       css:await evaluate("(() => {const c=document.querySelector('#sprite');return [innerWidth,innerHeight,c.clientWidth,c.clientHeight]})()")
     });
-    console.log('Initial pet size:', JSON.stringify(await frameSize()));
-    assert.deepEqual(win.getSize(), [SIZE.width, SIZE.height]);
+    const checkSize = async (stage, {width,height}) => {
+      const {bounds, content, css} = await frameSize();
+      console.log(stage, JSON.stringify({bounds, content, css}));
+      // The Windows frame encloses both fractional edges. Only its outer
+      // rectangle may round up by one DIP. The content and sprite must be exact.
+      const roundOut = process.platform === 'win32' && !Number.isInteger(deviceScale) ? 1 : 0;
+      assert.ok(bounds.width >= width && bounds.width <= width + roundOut &&
+        bounds.height >= height && bounds.height <= height + roundOut, 'Unexpected frame growth');
+      assert.deepEqual([content.width,content.height],[width,height],'Native content size changed');
+      assert.deepEqual(css,[width,height,width-16,height-48],'Viewport or sprite size changed');
+    };
+    await checkSize('Initial pet size:', SIZE);
     assert.deepEqual(await evaluate(`(() => {
       const rect = document.querySelector('#pet').getBoundingClientRect();
       return [rect.width, rect.height];
@@ -247,12 +257,15 @@ module.exports = async ({ win, app, openSettings, preferencesFile, action, chang
     await evaluate('window.petDiagnostics.resetTiming()');
     const samples = await evaluate(`new Promise(resolve => {
       const samples = []; const sample = () => {
-        samples.push(window.petDiagnostics.snapshot());
+        const sprite = document.querySelector('#sprite');
+        samples.push({...window.petDiagnostics.snapshot(),
+          size:[innerWidth,innerHeight,sprite.clientWidth,sprite.clientHeight]});
         if (samples.length === 240) resolve(samples); else requestAnimationFrame(sample);
       }; requestAnimationFrame(sample);
     })`);
     assert.ok(samples.some(s=>Math.abs(s.motion.y-samples[0].motion.y)>.1),'Free roaming must move vertically too');
     assert.ok(samples.some(s => Math.abs(s.motion.offsetX) > .01));
+    for (const sample of samples) assert.deepEqual(sample.size,[208,256,192,208],'A walking frame changed size');
     for (let i = 1; i < samples.length; i++) {
       const dx=samples[i].motion.x-samples[i-1].motion.x;
       if (Math.abs(dx) > .1 && samples[i].renderState === 'walk') {
@@ -263,10 +276,7 @@ module.exports = async ({ win, app, openSettings, preferencesFile, action, chang
       assert.ok(Math.abs(samples[i].motion.offsetX) <= .5);
       assert.ok(Math.abs(samples[i].motion.offsetY) <= .5);
     }
-    const afterWalking=await frameSize();
-    console.log('Pet size after movement:', JSON.stringify(afterWalking));
-    assert.deepEqual(afterWalking.css.slice(2),[192,208],'Walking must preserve the sprite dimensions');
-    assert.deepEqual(win.getSize(),[SIZE.width,SIZE.height],'Window size must not accumulate rounding while walking');
+    await checkSize('Pet size after movement:', SIZE);
     const mouseInput = (type,x,y,buttons) => win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {
       type,x,y,button:'left',buttons,clickCount:1
     });
@@ -581,7 +591,7 @@ module.exports = async ({ win, app, openSettings, preferencesFile, action, chang
       await pointerAt(true); await delay(100); assert.equal(getPassthrough(),false);
     }
     await win.webContents.debugger.sendCommand('Emulation.clearDeviceMetricsOverride');
-    await require('./companion-smoke.cjs')({openSettings,preferencesFile,win,settings,action,setCursorPoint,getPassthrough});
+    await require('./companion-smoke.cjs')({openSettings,preferencesFile,win,settings,action,setCursorPoint,getPassthrough,checkSize});
     console.log('Evan motion smoke passed:', JSON.stringify({ deviceScale, clips: first.clips.length, cells: first.cells, captures: captureDir, reducedMotionChecked: true }));
     app.exit(0);
   } catch (error) { console.error(error); app.exit(1); }

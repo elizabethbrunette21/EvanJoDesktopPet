@@ -11,7 +11,7 @@ async function until(check, description) {
   throw new Error(description);
 }
 
-module.exports = async ({openSettings,preferencesFile,win,settings,action,setCursorPoint,getPassthrough}) => {
+module.exports = async ({openSettings,preferencesFile,win,settings,action,setCursorPoint,getPassthrough,checkSize}) => {
   const panel = await openSettings();
   const inspect = code => panel.webContents.executeJavaScript(code);
   const pet = code => win.webContents.executeJavaScript(code);
@@ -42,7 +42,7 @@ module.exports = async ({openSettings,preferencesFile,win,settings,action,setCur
     await choose('scale',scale);
     const {width,height}=sizeFor(scale);
     await until(()=>pet('document.querySelector("#sprite").clientWidth === '+(width-16)), 'Renderer size mismatch');
-    assert.deepEqual(win.getSize(),[width,height]);
+    await checkSize('Pet scale ' + scale, {width,height});
     const {x,y}=win.getContentBounds();
     setCursorPoint({x:x+2,y:y+2});
     await until(getPassthrough,'Corner must stay transparent');
