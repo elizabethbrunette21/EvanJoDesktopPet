@@ -22,6 +22,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -34,6 +36,40 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       - name: Check packaged application
         run: node scripts/smoke-packaged.cjs
+      - name: Validate Mac disk image and launch the extracted universal ZIP
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil verify dist/*.dmg
+          ditto -x -k dist/*-universal-mac.zip "$RUNNER_TEMP/Evan ZIP"
+          app="$RUNNER_TEMP/Evan ZIP/Evan.app/Contents"
+          lipo "$app/MacOS/Evan" -verify_arch x86_64 arm64
+          cmp "$app/Resources/app.asar" dist/mac-universal/Evan.app/Contents/Resources/app.asar
+          node scripts/smoke-packaged.cjs --binary "$app/MacOS/Evan" --force-device-scale-factor=1.25
+      - name: Check Windows preview signatures and portable binary
+        if: runner.os == 'Windows'
+        run: ./scripts/verify-windows-signature.ps1 -Preview
+      - name: Check out the previous Electron installer source
+        if: runner.os == 'Windows'
+        uses: actions/checkout@v4
+        with:
+          ref: 6b29fab39b55bd3afccf084c7ef9f04d2ef3e122
+          path: tmp/evan-previous
+          persist-credentials: false
+      - name: Build the 0.1.0 upgrade fixture
+        if: runner.os == 'Windows'
+        working-directory: tmp/evan-previous
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build:win
+      - name: Check Windows install, upgrade, removal and portable ZIP
+        if: runner.os == 'Windows'
+        timeout-minutes: 10
+        env:
+          EVAN_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: ./scripts/check-windows-install.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}

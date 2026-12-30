@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { parseArgs } = require('node:util');
 const { build: { productName } } = require('../package.json');
 
 function findPackagedApp(dist, platform = process.platform, arch = process.arch) {
@@ -12,6 +13,23 @@ function findPackagedApp(dist, platform = process.platform, arch = process.arch)
   const binary = candidates.find(candidate => fs.existsSync(candidate));
   if (!binary) throw new Error(`No packaged app found for ${platform}/${arch}. Build first. Searched: ${candidates.join(', ') || dist}`);
   return binary;
+}
+
+function packagedOptions(argv) {
+  const { values } = parseArgs({ args: argv, options: {
+    binary: { type: 'string' },
+    'force-device-scale-factor': { type: 'string' }
+  } });
+  const args = ['--smoke-test'];
+  const scale = values['force-device-scale-factor'];
+  if (scale !== undefined) {
+    if (!['1', '1.25', '1.5', '2'].includes(scale)) throw new Error('Unsupported test scale');
+    args.push(`--force-device-scale-factor=${scale}`);
+  }
+  const binary = values.binary === undefined ? findPackagedApp(path.resolve(__dirname, '../dist')) :
+    path.resolve(values.binary);
+  if (!fs.statSync(binary).isFile()) throw new Error('Packaged binary must be a file');
+  return { binary, args };
 }
 
 // The full desktop suite includes real-time animation waits after Electron startup.
@@ -52,9 +70,9 @@ function runPackagedSmoke(binary, args = ['--smoke-test'], timeoutMs = 90_000) {
 
 if (require.main === module) {
   try {
-    const binary = findPackagedApp(path.resolve(__dirname, '../dist'));
+    const { binary, args } = packagedOptions(process.argv.slice(2));
     console.log(`Checking packaged app: ${binary}`);
-    runPackagedSmoke(binary).catch(error => { console.error(error.message); process.exitCode = 1; });
+    runPackagedSmoke(binary, args).catch(error => { console.error(error.message); process.exitCode = 1; });
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }
-module.exports = { findPackagedApp, runPackagedSmoke };
+module.exports = { findPackagedApp, packagedOptions, runPackagedSmoke };

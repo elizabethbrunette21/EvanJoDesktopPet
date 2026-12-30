@@ -39,7 +39,13 @@ module.exports = async ({ win, app, openSettings, preferencesFile, action, chang
       if (error) throw new Error(error);
       await delay(100);
     }
-    console.log('Smoke environment:', JSON.stringify({ platform: process.platform, initial: await snapshot(),
+    const deviceScale = await evaluate('window.devicePixelRatio');
+    const forcedScale = process.argv.find(arg => arg.startsWith('--force-device-scale-factor='));
+    if (forcedScale) {
+      const requested = Number(forcedScale.split('=')[1]);
+      assert.ok(Math.abs(deviceScale - requested) < 1e-6, `Requested scale ${requested}, got ${deviceScale}`);
+    }
+    console.log('Smoke environment:', JSON.stringify({ platform: process.platform, deviceScale, initial: await snapshot(),
       visible: win.isVisible(), minimized: win.isMinimized(),
       visibility: await evaluate('document.visibilityState') }));
     await showForCheck();
@@ -548,18 +554,21 @@ module.exports = async ({ win, app, openSettings, preferencesFile, action, chang
         ...SIZE, deviceScaleFactor:scale, mobile:false, dontSetVisibleSize:true
       });
       for(let i=0; i<40 && await evaluate("document.querySelector('#sprite').width") !== 240*scale; i++) await delay(25);
-      const metrics = await evaluate(`(() => {
+      const [ratio, ...metrics] = await evaluate(`(() => {
         const c = document.querySelector('#sprite'), r = c.getBoundingClientRect();
         const alpha = (x,y) => c.getContext('2d').getImageData(x,y,1,1).data[3];
         return [devicePixelRatio,c.width,c.height,r.width,r.height,alpha(c.width/2,c.height/2)>240,alpha(0,0)];
       })()`);
-      assert.deepEqual(metrics,[scale,240*scale,260*scale,192,208,true,0]);
+      // Chromium combines fractional display and emulation factors with float precision.
+      // Only the reported ratio may round off. Actual canvas and CSS sizes must match.
+      assert.ok(Math.abs(ratio - scale) < 1e-6, `Emulated scale ${scale}, got ${ratio}`);
+      assert.deepEqual(metrics,[240*scale,260*scale,192,208,true,0]);
       await pointerAt(false); await delay(100); assert.equal(getPassthrough(),true);
       await pointerAt(true); await delay(100); assert.equal(getPassthrough(),false);
     }
     await win.webContents.debugger.sendCommand('Emulation.clearDeviceMetricsOverride');
     await require('./companion-smoke.cjs')({openSettings,preferencesFile,win,settings,action,setCursorPoint,getPassthrough});
-    console.log('Evan motion smoke passed:', JSON.stringify({ clips: first.clips.length, cells: first.cells, captures: captureDir, reducedMotionChecked: true }));
+    console.log('Evan motion smoke passed:', JSON.stringify({ deviceScale, clips: first.clips.length, cells: first.cells, captures: captureDir, reducedMotionChecked: true }));
     app.exit(0);
   } catch (error) { console.error(error); app.exit(1); }
 };

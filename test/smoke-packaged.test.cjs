@@ -3,7 +3,22 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { findPackagedApp, runPackagedSmoke } = require('../scripts/smoke-packaged.cjs');
+const { findPackagedApp, packagedOptions, runPackagedSmoke } = require('../scripts/smoke-packaged.cjs');
+
+test('安装版和解压版可指定独立路径与缩放，始终使用隔离测试配置', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'Evan install test '));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const binary = path.join(dir, 'Evan.exe');
+  fs.writeFileSync(binary, '');
+  assert.deepEqual(packagedOptions(['--binary', binary]), {binary, args:['--smoke-test']});
+  for (const scale of ['1', '1.25', '1.5', '2']) {
+    const flag = '--force-device-scale-factor=' + scale;
+    assert.deepEqual(packagedOptions(['--binary', binary, flag]), { binary, args: ['--smoke-test', flag] });
+  }
+  assert.throws(() => packagedOptions(['--binary', dir]), /must be a file/);
+  assert.throws(() => packagedOptions(['--binary', binary, '--force-device-scale-factor=-1']), /scale/);
+  assert.throws(() => packagedOptions(['--binary', binary, '--unknown']), /unknown/i);
+});
 
 test('根据平台查找打包程序，Mac 优先检查通用包', t => {
   const dist = fs.mkdtempSync(path.join(os.tmpdir(), 'evan-package-check-'));

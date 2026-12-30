@@ -11,7 +11,17 @@
 - 安装版：打开 `dist/` 中的 `Evan Setup 0.2.0.exe`，按向导选择安装目录。
 - 免安装版：把 `Evan-0.2.0-win.zip` 完整解压到一个文件夹，再打开里面的 `Evan.exe`。不要只从 ZIP 中单独取出 EXE，旁边的资源文件需要一起保留。
 
-目前 Windows 包未配置代码签名。Mac 上成功生成 Windows 包，只能确认打包完成；Windows 的运行结果须在 Windows 环境另行记录。
+分支 CI 生成未签名的 Windows 测试包。Windows 的运行结果须在 Windows 环境单独验证。
+
+### 安装与升级检查
+
+GitHub 托管的临时 Windows 环境会从 `6b29fab` 构建 Electron 版 0.1.0 安装包，安装到含空格的自定义目录，再运行当前版本的安装包。脚本检查升级是否保留原路径与测试偏好，并核对程序版本、应用内容、卸载注册项和快捷方式。随后测试卸载、全新安装、再次卸载和 ZIP 解压运行。旧版原生 EvanJoDesktopPet 与当前 Electron 项目是不同应用，不在此升级测试范围内。
+
+安装后的程序与 ZIP 中的程序分别以 125% 和 150% 的模拟显示缩放启动。测试使用临时配置，不启用系统登录项。这里只检查静默安装，交互式向导、真实多屏和开机登录仍需实机确认。
+
+### Windows 发行签名
+
+在已有代码签名配置的 Windows 环境中运行 `npm run release:win`。构建成功后，在 PowerShell 7 下执行 `./scripts/verify-windows-signature.ps1`。检查要求安装包和主程序具有受信任的 Authenticode 签名、时间戳和相同的签名证书，并核对 ZIP 内的主程序与已验证的文件完全一致。可用 `-Dist` 指定构建输出目录。仅对明确未签名的测试构建使用 `-Preview`，该模式不提供发行签名验收。
 
 ## 使用
 
