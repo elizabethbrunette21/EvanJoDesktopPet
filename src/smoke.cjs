@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { SIZE } = require('./position.cjs');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-module.exports = async ({ win, app, action, change, settings, hidePet, showPet, motion, screen, setReducedMotion, getPassthrough, setCursorPoint,
+module.exports = async ({ win, app, openSettings, preferencesFile, action, change, settings, hidePet, showPet, motion, screen, setReducedMotion, getPassthrough, setCursorPoint,
   setProtectedRects, getAutoHidden, getYielding }) => {
   const evaluate = code => win.webContents.executeJavaScript(code);
   const snapshot = () => evaluate('window.petDiagnostics.snapshot()');
@@ -558,6 +558,7 @@ module.exports = async ({ win, app, action, change, settings, hidePet, showPet, 
       await pointerAt(true); await delay(100); assert.equal(getPassthrough(),false);
     }
     await win.webContents.debugger.sendCommand('Emulation.clearDeviceMetricsOverride');
+    await require('./companion-smoke.cjs')({openSettings,preferencesFile,win,settings,action,setCursorPoint,getPassthrough});
     console.log('Evan motion smoke passed:', JSON.stringify({ clips: first.clips.length, cells: first.cells, captures: captureDir, reducedMotionChecked: true }));
     app.exit(0);
   } catch (error) { console.error(error); app.exit(1); }

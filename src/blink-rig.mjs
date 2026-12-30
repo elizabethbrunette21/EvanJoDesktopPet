@@ -81,9 +81,9 @@ export function openStretchEyes(ctx) {
 }
 
 // Move the two solid ovals over their existing skin patches. The left fringe occludes the eye.
-export function drawGaze(ctx, rig, width, height, scale, elapsed) {
-  const look = smoothstep(elapsed / .28) - 2 * smoothstep((elapsed - .72) / .32)
-    + smoothstep((elapsed - 1.68) / .32);
+export function drawGaze(ctx, rig, width, height, scale, elapsed, gaze) {
+  const look = gaze ?? (smoothstep(elapsed / .28) - 2 * smoothstep((elapsed - .72) / .32)
+    + smoothstep((elapsed - 1.68) / .32));
   if (!look) return;
   ctx.save();
   ctx.translate(-width / 2, -height);

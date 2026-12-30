@@ -1,7 +1,7 @@
 const { app, BrowserWindow, Menu, Tray, ipcMain, screen } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
-const { SIZE, clampPosition, validPosition, splitScreenRect } = require('./position.cjs');
+const { sizeFor, resizedBounds, clampPosition, validPosition, splitScreenRect } = require('./position.cjs');
 const { FreeRoamMotion, isBlocked, nearestSafePosition, avoidanceState } = require('./free-roam.cjs');
 const { spawn } = require('node:child_process');
 const MAC_FOREGROUND_SCRIPT = String.raw`
@@ -102,7 +102,7 @@ while ($true) {
 }
 `;
 
-const { readPreferences, writePreferences } = require('./preferences.cjs');
+const { readPreferences, writePreferences, validOption, DEFAULTS } = require('./preferences.cjs');
 const smoke = process.argv.includes('--smoke-test');
 const compareMovement = process.argv.includes('--compare-movement') || require('../package.json').movementComparison === true;
 const comparisonStyle = require('../package.json').movementComparisonStyle === 'legs' ? 'legs' : 'wings';
@@ -114,6 +114,7 @@ if (smoke || compareMovement) {
   app.setPath('sessionData', directory);
 }
 const labels = { idle: '站着陪你', blink: '眨眨眼', look: '左右看看', tilt: '歪歪头', listen: '认真听着', wave: '挥挥手', walk: '走一走', sit: '坐下来', sleep: '打个盹', stretch: '伸懒腰', hop: '跳一下', float: '飘起来', dragged: '悬空晃晃', turn: '转身', sign: '举牌子', gong: '敲锣', skullStaff: '拿着骷髅头杆子' };
+let petSize = sizeFor(), panel;
 let win, tray, drag, stateFile, preferencesFile, motion, probeProcess;
 let passthrough = false, rendererPassthrough = true, autoHidden = !smoke, probeKnown = smoke, yielding = false;
 let rendererCanAnimate = false;
@@ -132,7 +133,7 @@ function resetMotionDiagnostics() {
 }
 function getMotionDiagnostics() { return {...motionDiagnostics}; }
 resetMotionDiagnostics();
-const settings = { walkId: 0, restId: 0, paused: false, resting: false, roaming: false, manualWalking: false, direction: -1, visible: true,
+const settings = { ...DEFAULTS, walkId: 0, restId: 0, resting: false, manualWalking: false, direction: -1, visible: true,
   movementStyle: compareMovement ? comparisonStyle : 'legs', observingMovement: false };
 function stopForegroundProbe() {
   const child=probeProcess; probeProcess=null; if(child) child.kill();
@@ -173,7 +174,7 @@ function startForegroundProbe() {
   return firstSample;
 }
 app.on('before-quit', stopForegroundProbe);
-function keepVisible(point) { return clampPosition(point, screen.getDisplayNearestPoint(point).workArea); }
+function keepVisible(point) { return clampPosition(point, screen.getDisplayNearestPoint(point).workArea, petSize); }
 function currentArea(bounds = win.getBounds()) { return screen.getDisplayMatching(bounds).workArea; }
 function motionSnapshot(position) {
   if (!motion) return null;
@@ -191,12 +192,12 @@ function refreshAvoidance(area, position) {
   if (!win || win.isDestroyed()) return;
   const [x,y] = position || win.getPosition();
   area ||= currentArea();
-  const clamped=clampPosition({x,y},area);
+  const clamped=clampPosition({x,y},area,petSize);
   // Cocoa can report the frame 1–2 DIP past its requested work-area edge.
   const point=Math.abs(x-clamped.x)<=2&&Math.abs(y-clamped.y)<=2?clamped:{x,y};
   const previousYield=yielding;
   const {hidden,yielding:nextYield}=avoidanceState(point,area,protectedRects,{
-    ready:probeKnown,paused:settings.paused||!rendererCanAnimate,resting:settings.resting,visible:settings.visible,dragging:!!drag
+    size:petSize,ready:probeKnown,paused:settings.paused||!rendererCanAnimate,resting:settings.resting,visible:settings.visible,dragging:!!drag
   });
   yielding=nextYield;
   if(previousYield&&!yielding&&motion) {
@@ -213,7 +214,7 @@ function useProtectedRects(rects) {
 }
 function placeSafely() {
   const [x,y]=win.getPosition();
-  const point=probeKnown&&nearestSafePosition({x,y},currentArea(),protectedRects);
+  const point=probeKnown&&nearestSafePosition({x,y},currentArea(),protectedRects,petSize);
   if(!point)return false;
   win.setPosition(Math.round(point.x),Math.round(point.y));resetMotion();return true;
 }
@@ -221,11 +222,11 @@ function savePosition() {
   if (smoke || !win || win.isDestroyed()) return;
   const [x, y] = win.getPosition();
   try { fs.writeFileSync(stateFile, JSON.stringify({ x, y })); }
-  catch (error) { console.warn('无法保存 Evan 的位置:', error.message); }
+  catch (error) { saved = false; console.warn('无法保存 Evan 的位置:', error.message); }
 }
 function resetMotion() {
   if (motion && win && !win.isDestroyed()) {
-    const [x,y] = win.getPosition(); motion.reset(clampPosition({x,y},currentArea()));
+    const [x,y] = win.getPosition(); motion.reset(clampPosition({x,y},currentArea(),petSize));
     motion.step(0,false,currentArea(),protectedRects); refreshAvoidance();
   }
 }
@@ -264,21 +265,37 @@ function publish(refresh = true, visible = settings.visible) {
   settings.visible = visible;
   win.webContents.send('pet:settings', { ...settings, obscured: autoHidden, motion: motionSnapshot() });
   if (tray && refresh) tray.setContextMenu(menu());
+  if (refresh && panel && !panel.isDestroyed()) panel.webContents.send('options:changed', options());
 }
 function change(patch) {
-  const preferencesChanged = ['roaming', 'paused'].some(key => Object.hasOwn(patch, key) && patch[key] !== settings[key]);
+  const resize = Object.hasOwn(patch, 'scale') && patch.scale !== settings.scale;
+  const preferencesChanged = Object.keys(DEFAULTS).some(key => Object.hasOwn(patch, key) && patch[key] !== settings[key]);
   const movementStyleChanged = Object.hasOwn(patch, 'movementStyle') && patch.movementStyle !== settings.movementStyle;
   if (patch.resting !== undefined && patch.resting !== settings.resting) settings.restId++;
   if (patch.manualWalking) settings.walkId++;
   Object.assign(settings, patch);
   if (settings.resting || patch.roaming === false) settings.manualWalking = false;
+  if (resize) {
+    const previous = win.getBounds();
+    petSize = sizeFor(settings.scale);
+    const next = resizedBounds(previous, petSize, currentArea(previous));
+    win.setBounds(next, false);
+    motion.size = petSize;
+    resetMotion();
+    savePosition();
+  }
+  let saved = true;
   if (preferencesChanged && preferencesFile) {
     try { writePreferences(preferencesFile, settings); }
-    catch (error) { console.warn('无法保存 Evan 的偏好设置:', error.message); }
+    catch (error) {
+      saved = false;
+      console.warn('无法保存 Evan 的偏好设置:', error.message);
+    }
   }
   if (movementStyleChanged || settings.paused || settings.resting || (!settings.roaming&&!settings.manualWalking&&!yielding)) stopWalking();
   refreshAvoidance();
   publish();
+  return saved;
 }
 function action(name) {
   if (!Object.hasOwn(labels, name)) return;
@@ -313,6 +330,74 @@ function chooseMovementStyle(style) {
   if (!compareMovement || !Object.hasOwn(movementStyles, style)) return;
   change({ movementStyle: style }); previewWalk();
 }
+function panelRequest(event) {
+  return panel && !panel.isDestroyed() && event.sender === panel.webContents &&
+    event.senderFrame === panel.webContents.mainFrame;
+}
+
+function loginStatus() {
+  if (!app.isPackaged || smoke || compareMovement || !['win32','darwin'].includes(process.platform))
+    return { available: false, login: false };
+  try {
+    const state = app.getLoginItemSettings();
+    return { available: true, login: state.openAtLogin, pending: state.status === 'requires-approval' };
+  } catch {
+    return { available: false, login: false };
+  }
+}
+
+function options() {
+  const { scale, frequency, roaming, bubbles } = settings;
+  return { scale, frequency, roaming, bubbles, ...loginStatus() };
+}
+
+function updateOption(event, key, value) {
+  if (!panelRequest(event)) return null;
+  let error = '';
+  if (key === 'login' && typeof value === 'boolean' && loginStatus().available) {
+    try {
+      app.setLoginItemSettings({ openAtLogin: value });
+      const current = loginStatus();
+      if (current.pending) error = '请在系统设置的登录项中允许 Evan。';
+      else if (current.login !== value) error = '请在系统的启动项中检查 Evan。';
+    } catch { error = '无法更新登录项，请检查系统设置。'; }
+  } else if (['scale','frequency','roaming','bubbles'].includes(key) && validOption(key, value)) {
+    if (drag && key === 'scale') error = '请先放下食祚君。';
+    else if (!change({ [key]: value })) error = '这次已生效，但未能保存到本机。';
+  } else error = '这项设置暂时不可用。';
+  return { ...options(), error };
+}
+
+async function openSettings() {
+  if (panel && !panel.isDestroyed()) {
+    if (panel.isMinimized()) panel.restore();
+    panel.show(); panel.focus();
+    return panel;
+  }
+  const area = currentArea();
+  const view = new BrowserWindow({
+    width: Math.min(440,area.width), height: Math.min(550,area.height), useContentSize: true,
+    title: '食祚君 · 陪伴设置', show: false, backgroundColor: '#fdfdfc', resizable: false,
+    maximizable: false, fullscreenable: false, autoHideMenuBar: true,
+    webPreferences: { preload: path.join(__dirname,'options-preload.cjs'),
+      nodeIntegration: false, contextIsolation: true, sandbox: true }
+  });
+  panel = view;
+  view.setMenu(null);
+  view.webContents.setWindowOpenHandler(() => ({action:'deny'}));
+  view.webContents.on('will-navigate', e => e.preventDefault());
+  view.on('closed', () => { if (panel === view) panel = null; });
+  view.on('focus', () => view.webContents.send('options:changed', options()));
+  try {
+    await view.loadFile(path.join(__dirname,'options.html'));
+    if (!view.isDestroyed()) view.show();
+  } catch (error) {
+    if (!view.isDestroyed()) view.close();
+    console.warn('无法打开陪伴设置',error.message);
+  }
+  return view;
+}
+
 function menu() {
   return Menu.buildFromTemplate([
     { label: '显示 Evan（只到空位）', click: showPet },
@@ -326,12 +411,13 @@ function menu() {
       } }
     ] }, { type: 'separator' }] : []),
     { label: '做个动作', submenu: Object.entries(labels).map(([name, label]) => ({ label, click: () => action(name) })) },
+    { label: '陪伴设置…', click: openSettings },
     { label: '偶尔自动散步', type: 'checkbox', checked: settings.roaming, click: item => change({ roaming: item.checked }) },
     { label: '暂停动画', type: 'checkbox', checked: settings.paused, click: item => change({ paused: item.checked }) },
     { label: '休息一会儿', type: 'checkbox', checked: settings.resting, click: item => change({ resting: item.checked, paused: false }) },
     { label: '回到屏幕右下角', click: () => {
       const area = screen.getPrimaryDisplay().workArea;
-      const point = clampPosition({ x: area.x + area.width - SIZE.width - 24, y: area.y + area.height - SIZE.height }, area);
+      const point = clampPosition({ x: area.x + area.width - petSize.width - 24, y: area.y + area.height - petSize.height }, area, petSize);
       stopWalking(); win.setPosition(point.x, point.y); resetMotion(); showPet(); savePosition(); action('idle');
     } },
     { type: 'separator' },
@@ -348,18 +434,21 @@ else {
     try { Object.assign(settings, readPreferences(preferencesFile)); }
     catch (error) { console.warn('忽略无法读取的偏好设置:', error.message); }
     const area = screen.getPrimaryDisplay().workArea;
-    let point = { x: area.x + area.width - SIZE.width - 24, y: area.y + area.height - SIZE.height };
+    petSize = sizeFor(settings.scale);
+    let point = { x: area.x + area.width - petSize.width - 24, y: area.y + area.height - petSize.height };
     try { const saved = JSON.parse(fs.readFileSync(stateFile, 'utf8')); if (validPosition(saved)) point = saved; }
     catch (error) { if (error.code !== 'ENOENT') console.warn('忽略无法读取的位置:', error.message); }
-    win = new BrowserWindow({ ...SIZE, ...keepVisible(point), frame: false, transparent: true, opacity: autoHidden ? 0 : 1,
+    win = new BrowserWindow({ ...petSize, ...keepVisible(point), frame: false, transparent: true, opacity: autoHidden ? 0 : 1,
       resizable: false, maximizable: false, fullscreenable: false, alwaysOnTop: true, skipTaskbar: true, hasShadow: false,
       show: false, acceptFirstMouse: true,
       webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false }
     });
     applyMousePolicy();
     const [initialX,initialY] = win.getPosition();
-    motion = new FreeRoamMotion(clampPosition({x:initialX,y:initialY},currentArea()), settings.direction);
+    motion = new FreeRoamMotion(clampPosition({x:initialX,y:initialY},currentArea(),petSize), settings.direction, Math.random, petSize);
     ipcMain.handle('pet:step', stepMotion);
+    ipcMain.handle('options:read', event => panelRequest(event) ? options() : null);
+    ipcMain.handle('options:set', updateOption);
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.webContents.on('will-navigate', event => event.preventDefault());
     if (process.platform === 'darwin') { app.dock.hide(); win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); }
@@ -415,7 +504,7 @@ else {
       }
     });
     win.on('blur', finishDesktopDrag);
-    win.on('close', savePosition);
+    win.on('close', () => { savePosition(); panel?.close(); });
     await win.loadFile(path.join(__dirname, 'index.html'));
     let readCursor = () => screen.getCursorScreenPoint();
     let lastCursorX, lastCursorY;
@@ -451,7 +540,7 @@ else {
         features: [{ name: 'prefers-reduced-motion', value: reduce ? 'reduce' : 'no-preference' }]
       });
       const runSmoke=process.argv.includes('--profile-v16')?require('./performance-smoke.cjs'):require('./smoke.cjs');
-      await runSmoke({ win, app, action, change, settings, hidePet, showPet, motion, screen, setReducedMotion,
+      await runSmoke({ win, app, openSettings, preferencesFile, action, change, settings, hidePet, showPet, motion, screen, setReducedMotion,
         getMotionDiagnostics,resetMotionDiagnostics,
         setCursorPoint: point => { readCursor = () => point; },
         getPassthrough: () => passthrough, setProtectedRects: rects => {

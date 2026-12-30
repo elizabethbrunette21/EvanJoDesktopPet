@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self'">
+  <title>食祚君 · 陪伴设置</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <header>
+    <div><h1>陪伴设置</h1><p id="caption">食祚君</p></div>
+    <div class="moon" aria-hidden="true"></div>
+    <img src="../assets/characters/evan/idle-v2.png" alt="" id="portrait" width="111">
+  </header>
+  <main>
+    <fieldset>
+      <legend>桌宠大小</legend>
+      <div class="choices">
+        <label><input type="radio" name="scale" value="0.75"><span>小号 <small>75%</small></span></label>
+        <label><input type="radio" name="scale" value="1"><span>标准 <small>100%</small></span></label>
+        <label><input type="radio" name="scale" value="1.25"><span>大号 <small>125%</small></span></label>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>日常活跃度</legend>
+      <div class="choices">
+        <label><input type="radio" name="frequency" value="quiet"><span>安静</span></label>
+        <label><input type="radio" name="frequency" value="normal"><span>适中</span></label>
+        <label><input type="radio" name="frequency" value="lively"><span>活泼</span></label>
+      </div>
+    </fieldset>
+    <label class="row"><span>偶尔自动散步<small>关闭后留在原地，挡住窗口时仍会让路</small></span>
+      <input type="checkbox" role="switch" name="roaming"></label>
+    <label class="row"><span>互动气泡<small>点击或拖动时显示食祚君的回应</small></span>
+      <input type="checkbox" role="switch" name="bubbles"></label>
+    <label class="row"><span>开机自启动<small id="login-hint">登录电脑时自动打开食祚君</small></span>
+      <input type="checkbox" role="switch" name="login" disabled></label>
+    <footer><p role="status" id="notice">更改会自动保存</p><button type="button" id="done">完成</button></footer>
+  </main>
+  <script type="module" src="options.js"></script>
+</body>
+</html>

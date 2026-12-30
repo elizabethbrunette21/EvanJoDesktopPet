@@ -1,3 +1,4 @@
+import { drawDrape } from './follow-through.mjs';
 import { wingPose } from './walk-rig.mjs';
 import { smoothstep } from './motion.mjs';
 
@@ -90,7 +91,7 @@ export function generatedLegPoseV9(phase, side, strength, heading = 1) {
 }
 
 export function drawGeneratedLegRigV9(ctx, layers, width, height, phase, strength, clock = 0,
-  heading = 1, displayScale = .8, grab = 0) {
+  heading = 1, displayScale = .8, grab = 0, flow = 0) {
   const scale = width / layers.body.width;
   layers.wings.forEach((wing, side) => {
     ctx.save();
@@ -112,5 +113,6 @@ export function drawGeneratedLegRigV9(ctx, layers, width, height, phase, strengt
     ctx.restore();
   });
   // The unchanged clothing/hair cover hides the pointed roots without recutting the new legs.
+  if (flow && layers.drape) return drawDrape(ctx, layers.drape, width, height, flow);
   ctx.drawImage(layers.cover, -width / 2, -height, width, height);
 }

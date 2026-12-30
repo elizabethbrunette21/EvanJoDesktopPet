@@ -53,15 +53,24 @@ export class Behavior {
     this.response = null;
     this.specials = [];
     this.lastSpecial = null;
+    this.cadence = 1;
     this.nextWalk = 60 + random() * 52;
     this.nextSpecial = 90 + random() * 60;
     this.nextGesture = 48 + random() * 30;
     this.idleSeconds = 6 + random() * 4;
   }
+  setFrequency(value) {
+    const factor = value === 'quiet' ? 1.9 : value === 'lively' ? .68 : 1;
+    if (factor === this.cadence) return;
+    for (const key of ['nextGesture', 'nextSpecial', 'nextWalk']) {
+      this[key] = this.time + Math.max(0, this[key] - this.time) * factor / this.cadence;
+    }
+    this.cadence = factor;
+  }
   setRoaming(value) {
     if (typeof value !== 'boolean' || this.allowRoaming === value) return;
     this.allowRoaming = value;
-    this.nextWalk = this.time + 60 + this.random() * 52;
+    this.nextWalk = this.time + this.cadence * (60 + this.random() * 52);
     if (!value && this.autoWalking) this.play('idle');
     if (!value && this.response?.resume?.autoWalking) this.response.resume = null;
   }
@@ -84,9 +93,12 @@ export class Behavior {
     const active = this.response ? this.response.resume : this;
     return active?.current === 'walk' && !active.autoWalking;
   }
+  get sleeping() {
+    return this.resting || this.current === 'sleep' || this.queue[0] === 'sleep';
+  }
   respond(name) {
     if (this.response || this.paused || !['wave', 'look', 'listen'].includes(name)) return false;
-    const sleeping = this.resting || this.current === 'sleep' || this.queue[0] === 'sleep';
+    const sleeping = this.sleeping;
     const resume = ['walk', 'gong', 'skullStaff'].includes(this.current)
       ? { current: this.current, elapsed: this.elapsed, queue: this.queue, autoWalking: this.autoWalking }
       : null;
@@ -123,12 +135,12 @@ export class Behavior {
   }
   nextActivity() {
     if (this.allowRoaming && this.time >= this.nextWalk) {
-      this.nextWalk = this.time + 60 + this.random() * 52;
+      this.nextWalk = this.time + this.cadence * (60 + this.random() * 52);
       this.autoWalking = true;
       return 'walk';
     }
     if (this.time >= this.nextSpecial) {
-      this.nextSpecial = this.time + 90 + this.random() * 60;
+      this.nextSpecial = this.time + this.cadence * (90 + this.random() * 60);
       if (!this.specials.length) this.specials = [...SPECIALS];
       const choices = this.specials.filter(name => name !== this.lastSpecial);
       const next = choices[Math.floor(this.random() * choices.length)];
@@ -141,7 +153,7 @@ export class Behavior {
       return next;
     }
     if (this.time >= this.nextGesture) {
-      this.nextGesture = this.time + 48 + this.random() * 30;
+      this.nextGesture = this.time + this.cadence * (48 + this.random() * 30);
       return this.random() < .5 ? 'look' : 'tilt';
     }
     return 'blink';

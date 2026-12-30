@@ -1,4 +1,16 @@
 const SIZE = { width: 208, height: 256 };
+function sizeFor(scale = 1) {
+  return { width: 16 + 192 * scale, height: 48 + 208 * scale };
+}
+
+function resizedBounds(previous, size, area) {
+  // Keep the feet on the same desktop point even on a screen with a negative origin.
+  return { ...size, ...clampPosition({
+    x: previous.x + (previous.width - size.width) / 2,
+    y: previous.y + previous.height - size.height
+  }, area, size) };
+}
+
 function clampPosition(point, area, size = SIZE) {
   return {
     x: Math.round(Math.max(area.x, Math.min(point.x, area.x + Math.max(0, area.width - size.width)))),
@@ -71,4 +83,4 @@ class DesktopMotion {
     return this.snapshot();
   }
 }
-module.exports = { SIZE, clampPosition, validPosition, intersectRect, splitScreenRect, cornerRoamingArea, insideRoamingArea, DesktopMotion, WALK_SPEED };
+module.exports = { SIZE, sizeFor, resizedBounds, clampPosition, validPosition, intersectRect, splitScreenRect, cornerRoamingArea, insideRoamingArea, DesktopMotion, WALK_SPEED };

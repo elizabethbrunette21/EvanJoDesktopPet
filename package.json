@@ -1,6 +1,6 @@
 {
   "name": "evan-desktop-pet",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Evan · macOS 与 Windows 桌面小人",
   "author": "EvanJo",
@@ -13,7 +13,9 @@
     "smoke:packaged": "node scripts/smoke-packaged.cjs",
     "pack": "electron-builder --dir --publish never",
     "build:mac": "electron-builder --mac --universal --publish never",
-    "build:win": "electron-builder --win --x64 --publish never"
+    "build:win": "electron-builder --win --x64 --publish never",
+    "release:mac": "electron-builder --mac --universal --publish never --config.forceCodeSigning=true",
+    "release:win": "electron-builder --win --x64 --publish never --config.forceCodeSigning=true"
   },
   "devDependencies": {
     "electron": "45.3.2",
@@ -22,6 +24,7 @@
   "build": {
     "appId": "com.evanjo.desktop-pet",
     "productName": "Evan",
+    "icon": "build/icon.png",
     "asar": true,
     "directories": { "output": "dist" },
     "files": ["src/**/*", "assets/**/*", "package.json", "LICENSE", "ASSET_LICENSE.md"],

@@ -218,3 +218,22 @@ test('两个出口距离接近时，前台窗口轻微移动不会令让路来�
   assert.equal(next.direction,-1);
   assert.ok(m.route[0].x < m.x);
 });
+
+test('切换尺寸后底部居中，负坐标副屏让路、避障和判定共用实际窗口大小',()=>{
+  const {sizeFor, resizedBounds}=require('../src/position.cjs');
+  const area={x:-1480,y:-140,width:1480,height:960};
+  const start={x:-950,y:280,...SIZE};
+  for(const scale of [.75,1,1.25]) {
+    const size=sizeFor(scale), b=resizedBounds(start,size,area);
+    assert.equal(b.x+size.width/2,start.x+SIZE.width/2);
+    assert.equal(b.y+size.height,start.y+SIZE.height);
+    const edge=resizedBounds({x:-210,y:564,...SIZE},size,area);
+    assert.ok(edge.x+size.width<=0 && edge.y+size.height<=820);
+    const rects=[{x:b.x+size.width-12,y:area.y,width:720,height:area.height}];
+    const m=new FreeRoamMotion(b,1,()=>.75,size);
+    for(let i=0;i<200 && avoidanceState(m,area,rects,{size}).yielding;i++) m.step(1/60,true,area,rects);
+    assert.ok(m.x+size.width+12<=rects[0].x);
+    assert.equal(isBlocked(m,area,rects,size),false);
+    assert.equal(avoidanceState(m,area,rects,{size}).hidden,false);
+  }
+});

@@ -1,5 +1,7 @@
 import { Behavior, CLIPS, grabAmountAt } from './motion.mjs';
 import { SpritePlayer } from './sprites.mjs';
+import { Attention, ReplyBook } from './companion.mjs';
+import { FollowThrough } from './follow-through.mjs';
 import { MotionStepper } from './motion-step.mjs';
 import { WHOLE_LEG_STEP_DISTANCE } from './generated-leg-rig-v9.mjs';
 const pet = document.querySelector('#pet'), bubble = document.querySelector('#bubble'), status = document.querySelector('#status');
@@ -10,6 +12,8 @@ let settings = { paused: false, resting: false, visible: true, direction: -1, ro
 let pointer = null, moved = false, skipClick = false, timer, raf = 0, lastTime = null, clock = 0, loaded = false, running = false;
 let travel = { offsetX: 0, offsetY: 0, speed: 0, distance: 0, direction: -1, facing: -1, turning: false, blocked: false, yielding:false, x: 0, y: 0 };
 let mouse, passthrough, animationAvailable, motionFailed = false;
+const book = new ReplyBook(), attention = new Attention(), drape = new FollowThrough();
+let dragLineUntil = 0, dragImpulse = 0;
 let legStrength = 0, grab = null, pendingWalkId = null;
 function updatePassthrough() {
   const next = !pointer && (!mouse || !player.hitTest(mouse.x, mouse.y));
@@ -37,19 +41,20 @@ function draw(still = false) {
   if (grab && !grab.held && grabAmount === 0 && (legStrength === 0 || state === 'walk')) grab = null;
   // The source art faces screen left before mirroring.
   player.draw(state, behavior.elapsed, clock, -travel.direction, still, {
-    ...travel, movementStyle: settings.movementStyle, responsePhase: behavior.response?.phase,
+    ...travel, flow: drape.offset, gaze: attention.gaze, movementStyle: settings.movementStyle, responsePhase: behavior.response?.phase,
     waking: behavior.current === 'sit' && behavior.queue[0] === 'stretch',
     phase: travel.distance / (settings.movementStyle === 'legs' ? WHOLE_LEG_STEP_DISTANCE : 20) * Math.PI * 2,
     strength: legStrength, grabAmount: grab ? grabAmount : undefined
   });
-  bubble.hidden = behavior.response?.phase !== 'greet' || travel.yielding;
+  bubble.hidden = settings.bubbles === false || travel.yielding ||
+    (behavior.response?.phase !== 'greet' && clock >= dragLineUntil);
   record(drawTimes, performance.now() - start);
   pet.dataset.state = behavior.current; pet.dataset.renderState = state; pet.dataset.frames = String(player.frames);
   const hitStart = performance.now(); updatePassthrough(); record(hitTimes, performance.now() - hitStart);
 }
 function scheduleFrame() {
   // Only the wing tips move at rest. Keep the native refresh rate for stepping and close contact.
-  const quiet = !pointer && !grab && !travel.yielding && !travel.speed && !legStrength;
+  const quiet = !pointer && !grab && !drape.offset && !attention.gaze && !travel.yielding && !travel.speed && !legStrength;
   if (quiet && behavior.resting && behavior.current === 'sleep' && behavior.elapsed >= 3) {
     // Sustained rest holds the same key until an input or settings change wakes it.
     invalidateFrame();
@@ -82,6 +87,13 @@ function frame(time) {
   const strength = Math.min(1, travel.speed / 25);
   legStrength += (strength - legStrength) * -Math.expm1(-delta / .065);
   if (strength === 0 && legStrength <= .015) legStrength = 0;
+  const hover = !passthrough && !pointer && !grab && !walking && behavior.current === 'idle' && mouse;
+  const aim = hover ? Math.max(-1, Math.min(1, (mouse.x - innerWidth / 2) / (innerWidth * .27))) : null;
+  attention.step(delta, aim);
+  const momentum = strength * ((travel.headingX ?? 0) * .74 + .18 * Math.sin(travel.distance / 2.3));
+  const tug = grabAmountAt(grab, clock) * (.38 * Math.sin(clock * 5.6) + dragImpulse);
+  drape.step(delta, momentum + tug);
+  dragImpulse *= Math.exp(-delta * 9);
   draw(reduced.matches);
   if (behavior.reduced && !behavior.response) invalidateFrame();
   else scheduleFrame();
@@ -109,6 +121,7 @@ function invalidateFrame() {
   stepper.reset(); clearTimeout(timer); cancelAnimationFrame(raf); running = false; lastTime = null;
 }
 function showAction() {
+  dragLineUntil = 0;
   invalidateFrame();
   window.evan.stop(); travel = { ...travel, speed: 0, turning: false }; legStrength = 0;
   if (loaded) draw(reduced.matches);
@@ -119,21 +132,18 @@ function action(name) {
   pendingWalkId = name === 'walk' ? settings.walkId : null;
   showAction();
 }
-const replies = [
-  ['wave', '嗯，我在。'], ['listen', '说吧，我听着。'], ['look', '在找我？'],
-  ['listen', '你忙，我陪着。'], ['wave', '又见面了。']
-];
-const greetings = { walk: '等我一下。', gong: '锣声太响了？', skullStaff: '想看我的法杖？' };
-let lastReply;
 function greet() {
   if (behavior.response || settings.paused || travel.yielding) return;
-  const choices = replies.filter(reply => reply !== lastReply);
-  const reply = choices[Math.floor(Math.random() * choices.length)];
-  const previous = behavior.current;
-  if (!behavior.respond(reply[0])) return;
-  lastReply = reply;
-  bubble.textContent = behavior.response.sleeping ? '……你叫我？' : greetings[previous] ?? reply[1];
+  const [name, phrase] = book.take(behavior.sleeping ? 'sleep' : behavior.current);
+  if (!behavior.respond(name)) return;
+  bubble.textContent = phrase;
   showAction();
+}
+
+function dragReply(key) {
+  if (settings.bubbles === false || settings.paused || reduced.matches || behavior.response) return;
+  bubble.textContent = book.take(key)[1];
+  dragLineUntil = clock + 1.55;
 }
 pet.addEventListener('pointerdown', event => {
   if (event.button !== 0) return;
@@ -151,12 +161,17 @@ pet.addEventListener('pointermove', event => {
     if (!settings.resting) {
       grab = { from: grabAmountAt(grab, clock), start: clock, held: true };
       behavior.play('dragged');
+      dragReply('pickup');
       travel = { ...travel, offsetX: 0, offsetY: 0 };
       invalidateFrame(); syncLoop();
       if (loaded && reduced.matches) draw(true);
     }
   }
-  if (moved) window.evan.dragMove();
+  if (moved) {
+    dragImpulse = Math.max(-1, Math.min(1, (event.screenX - (pointer.lastX ?? pointer.x)) / 18));
+    pointer.lastX = event.screenX;
+    window.evan.dragMove();
+  }
 });
 function finishDrag(cancelled = false) {
   if (!pointer) return;
@@ -164,7 +179,10 @@ function finishDrag(cancelled = false) {
   pointer = null; window.evan.dragEnd();
   if (moved && grab?.held) {
     grab = { from: grabAmountAt(grab, clock), start: clock, held: false };
-    if (!settings.resting) behavior.play('idle');
+    if (!settings.resting) {
+      behavior.play('idle');
+      if (!cancelled) dragReply('drop');
+    }
     if (loaded && reduced.matches) draw(true);
   }
   if (cancelled) moved = true;
@@ -182,6 +200,7 @@ window.evan.onSettings(value => {
   if (value.resting !== settings.resting || value.roaming !== settings.roaming ||
       value.manualWalking !== settings.manualWalking || value.movementStyle !== settings.movementStyle || value.observingMovement !== settings.observingMovement ||
       value.motion?.yielding !== travel.yielding) invalidateFrame();
+  const sizeChanged = value.scale !== settings.scale;
   if (settings.obscured && !value.obscured && !reduced.matches && !pointer)
     pet.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: 'ease-out' });
   if (settings.manualWalking && !value.manualWalking) {
@@ -192,23 +211,32 @@ window.evan.onSettings(value => {
     }
   }
   settings = value;
+  behavior.setFrequency(value.frequency);
   behavior.setRoaming(value.roaming);
   if (value.motion && !pointer) travel = value.motion;
   if (value.resting !== wasResting) behavior.setRest(value.resting);
+  if (loaded && (sizeChanged || !value.bubbles)) {
+    if (!value.bubbles) bubble.hidden = true;
+    if (sizeChanged) draw(reduced.matches);
+  }
   syncLoop();
 });
 window.evan.onAction(action);
 reduced.addEventListener('change', () => { invalidateFrame(); syncLoop(); });
 // Also refresh the canvas when crossing screens while paused or using reduced motion.
 const displayObserver = new ResizeObserver(() => {
-  if (loaded && player.resize()) draw(reduced.matches);
+  const scale = player.canvas.clientWidth / 240;
+  if (loaded && (player.resize() || player.displayScale !== scale)) {
+    player.displayScale = scale;
+    draw(reduced.matches);
+  }
 });
 try {
   await player.load();
   displayObserver.observe(player.canvas, { box: 'device-pixel-content-box' });
   loaded = true; status.hidden = true; pet.dataset.ready = 'true';
   window.petDiagnostics = { resetTiming: () => { for (const values of [drawTimes, frameTimes, stepTimes, hitTimes]) values.length = 0; }, snapshot: () => ({ state: behavior.current, renderState: pet.dataset.renderState, elapsed: behavior.elapsed, frames: player.frames,
-    response: behavior.response?.phase ?? null, resting: behavior.resting, obscured: settings.obscured,
+    gaze: attention.gaze, flow: drape.offset, response: behavior.response?.phase ?? null, resting: behavior.resting, obscured: settings.obscured,
     ready: loaded, sheets: player.sheets.size, paused: behavior.paused, reduced: behavior.reduced, visible: settings.visible, clock,
     movementStyle: settings.movementStyle, observingMovement: settings.observingMovement, manualWalking: settings.manualWalking, passthrough,
     renderFacing: -player.lastSample?.direction, grabAmount: player.lastSample?.travel.grabAmount ?? 0,

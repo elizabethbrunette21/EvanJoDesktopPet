@@ -5,10 +5,12 @@ import { makeGeneratedLegRigV9, drawGeneratedLegRigV9 } from './generated-leg-ri
 import { makeBlinkRig, drawBlink, drawGaze, openStretchEyes } from './blink-rig.mjs';
 import { makeStaffRig, drawStaff } from './prop-rig-v16.mjs';
 import { paintGrabCloth } from './grab-cloth.mjs';
+import { drawSeat, drawTurn, drawWave, makeCurtain, seatOffset, turnAt } from './gesture-rig.mjs';
+import { makeDrape } from './follow-through.mjs';
 import { hitsSprite } from './sprite-hit.mjs';
 const BASE = { sheet: 'base', index: 0 };
 const standing = state => ['idle', 'walk', 'blink'].includes(state);
-const companionRig = state => standing(state) || ['dragged', 'look', 'tilt', 'listen'].includes(state);
+const companionRig = state => standing(state) || ['dragged', 'look', 'tilt', 'listen', 'wave'].includes(state);
 const carrying = state => state === 'skullStaff';
 const STANDING_HEIGHT = 210;
 const BASELINE_Y = 250;
@@ -36,7 +38,7 @@ export const SHEETS = {
 export class SpritePlayer {
   constructor(canvas) {
     this.canvas = canvas; this.ctx = canvas.getContext('2d', { willReadFrequently: true }); this.sheets = new Map(); this.frames = 0;
-    this.displayScale = canvas.clientWidth / 240;
+    this.displayScale = (canvas.clientWidth || 192) / 240;
     this.resize();
   }
   resize() {
@@ -86,11 +88,13 @@ export class SpritePlayer {
       }
       // Align the crowns across separately drawn sheets with a bounded, uniform correction.
       // Keep one scale for both sides of a turn and all four gong strikes.
-      for (const cell of cells) {
+      for (const [index, cell] of cells.entries()) {
         const reference = key === 'activities' && cell === cells[10] ? cells[9] : cell;
         const crown = key === 'gong' ? cells[0].headWidth : reference.headWidth;
+        // Account for cropped tab pixels when registering the visible ground line.
+        if (key === 'activities') cell.ground = [0, 0, 0, 0, 5, 6, 0, 0, 0, 5, 5, 5][index];
         cell.drawScale = key === 'base' ? scale : Math.min(225 / cell.width, 233 / cell.height,
-          Math.max(scale * .985, Math.min(scale * 1.025, 140 / crown)));
+          Math.max(scale * .985, Math.min(scale * 1.025, 142 / crown)));
       }
       this.sheets.set(key, { image: clean, cells, scale });
       if (key === 'base') {
@@ -100,9 +104,11 @@ export class SpritePlayer {
         this.opaqueCore = opaqueFaceCore(pixels, image.width, cells[0], scale);
         const legs = new Image(); legs.src = '../assets/characters/evan/legs-v9/whole-legs-generated.png'; await legs.decode();
         this.generatedLegRigV9 = makeGeneratedLegRigV9(legs, this.layeredRigV8, cells[0]);
+        this.generatedLegRigV9.drape = makeDrape(this.layeredRigV8.cover, cells[0]);
       }
     }));
     this.staffRig = makeStaffRig(this.sheets);
+    this.curtain = makeCurtain(this.sheets.get('activities'));
   }
   hitTest(x, y) {
     const sample = this.lastSample, core = this.opaqueCore;
@@ -121,7 +127,7 @@ export class SpritePlayer {
     const sheet = this.sheets.get(pose.sheet), { image, cells } = sheet, rect = cells[pose.index];
     const scale = rect.drawScale ?? sheet.scale;
     const width = rect.width * scale, height = rect.height * scale, walk = state === 'walk';
-    const t = still || carrying(state) ? 0 : ['tilt', 'listen', 'look'].includes(state) ? elapsed : clock;
+    const t = still || carrying(state) ? 0 : ['tilt', 'listen', 'look', 'wave'].includes(state) ? elapsed : clock;
     const comparing = walk && ['wings', 'legs'].includes(travel.movementStyle);
     const phase = travel.phase ?? elapsed * Math.PI * 2.5;
     const strength = still ? 0 : travel.strength ?? (walk ? 1 : 0);
@@ -148,30 +154,40 @@ export class SpritePlayer {
         ctx.rotate(tilt * weight);
       }
       if (travel.movementStyle === 'legs') drawGeneratedLegRigV9(ctx, this.generatedLegRigV9, width, height, phase,
-        (walk || state === 'idle' || state === 'dragged') ? strength : 0, t, (travel.headingX ?? flip) * flip, this.displayScale, grab);
+        (walk || state === 'idle' || state === 'dragged') ? strength : 0, t, (travel.headingX ?? flip) * flip, this.displayScale, grab, still ? 0 : (travel.flow ?? 0) * flip);
       else if (comparing) drawLayeredRigV8(ctx, this.layeredRigV8, width, height, phase, strength, t, travel.movementStyle);
       else if (!walk) drawLayeredRigV8(ctx, this.layeredRigV8, width, height, phase, 0, t, 'legs');
       else drawWalk(ctx, this.walkLayers, width, height, phase, walk ? strength : 0, t);
       if (state === 'blink' && !still) drawBlink(ctx, this.blinkRig, width, height, scale, elapsed);
-      if (state === 'look' && !still) drawGaze(ctx, this.blinkRig, width, height, scale, elapsed);
+      if (!still && (state === 'look' || (state === 'idle' && travel.gaze))) {
+        drawGaze(ctx, this.blinkRig, width, height, scale, elapsed, state === 'idle' ? travel.gaze * flip : undefined);
+      }
+      if (state === 'wave') drawWave(ctx, still ? .42 : elapsed);
       if (carrying(state)) drawStaff(ctx, this.staffRig, still ? 0 : elapsed);
       ctx.restore(); return;
     }
     if (!still && pose.sheet === 'activities') {
       // Lead into the seated and sleeping keys without stretching the body or drawing a second face.
-      if (state === 'sit' && !travel.responsePhase) {
-        const seatedTime = travel.waking ? CLIPS.sit.seconds - elapsed : elapsed;
-        ctx.rotate(-.028 * Math.sin(Math.PI * Math.min(1, seatedTime / .8)) ** 2);
+      if (state === 'sit') {
+        const dy = seatOffset(pose.index, elapsed, travel);
+        if (Math.abs(dy) > .01) {
+          drawSeat(ctx, sheet, rect, -rect.anchorX * scale - 4, scale, dy);
+          ctx.restore();
+          return;
+        }
       } else if (state === 'sleep') {
         const lean = Math.min(progress, 1 - progress) * 7;
         ctx.rotate(lean < 1 ? -.072 * smoothstep(lean) : .072 * (1 - smoothstep(lean - 1)));
       } else if (state === 'turn') {
-        ctx.translate(-4 * Math.sin(2 * Math.PI * progress), 0);
+        const { travel: weight, follow } = turnAt(elapsed);
+        ctx.translate(-5 * weight, 0);
+        ctx.rotate(.024 * follow);
       }
     }
-    const inset = pose.sheet === 'expressions' || pose.sheet === 'gong' ? 4 : 0;
+    const inset = pose.sheet === 'gong' ? 2 : pose.sheet === 'activities' && pose.index !== 9 && pose.index !== 10 ? 4 : 0;
     ctx.drawImage(image, rect.x, rect.y, rect.width, rect.height,
-      -(rect.anchorX ?? rect.width / 2) * scale - inset, -height, width, height);
+      -(rect.anchorX ?? rect.width / 2) * scale - inset, -height + (rect.ground ?? 0), width, height);
+    if (state === 'turn' && pose.index === 9 && !still) drawTurn(ctx, this.curtain, elapsed, scale);
     ctx.restore();
   }
   draw(state, elapsed, clock, direction = 1, still = false, travel = {}) {

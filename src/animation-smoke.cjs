@@ -9,6 +9,7 @@ module.exports = async ({ win, captureDir }) => {
   const result = await win.webContents.executeJavaScript(`(async () => {
     const { SpritePlayer } = await import('./sprites.mjs');
     const { WHOLE_LEG_STEP_DISTANCE } = await import('./generated-leg-rig-v9.mjs');
+    const { drawWave, waveAt } = await import('./gesture-rig.mjs');
     const { grabAmountAt } = await import('./motion.mjs');
     const canvas = document.createElement('canvas'); canvas.style.width='192px'; document.body.appendChild(canvas);
     const player = new SpritePlayer(canvas); await player.load();
@@ -23,7 +24,7 @@ module.exports = async ({ win, captureDir }) => {
       ['gong',.15],['sleep',.5,true],['walk',.1,false,-1],['walk',.12,false,1]];
     const singlePose = [];
     const isolated = new SpritePlayer(document.createElement('canvas'));
-    Object.assign(isolated, {sheets:player.sheets, displayScale:player.displayScale, generatedLegRigV9:player.generatedLegRigV9});
+    Object.assign(isolated, {curtain:player.curtain, sheets:player.sheets, displayScale:player.displayScale, generatedLegRigV9:player.generatedLegRigV9});
     // Use the same canvas readback path as the live player before comparing samples.
     isolated.draw('idle',0,0,1,false,travel);
     isolated.ctx.getImageData(0,0,canvas.width,canvas.height);
@@ -63,6 +64,38 @@ module.exports = async ({ win, captureDir }) => {
       const x=(i/4%canvas.width)/ratio,y=Math.floor(i/4/canvas.width)/ratio;
       if(!eyelids(x,y)&&pixelChanged(idleFace,halfBlink,i))blinkOutsideExamples.push({x,y,a:[...idleFace.slice(i,i+4)],b:[...halfBlink.slice(i,i+4)]});
     }
+    const armLeft=pose('wave',.55), armRight=pose('wave',.39);
+    const waveMotion={changes:difference(armLeft,armRight),head:changesOutside(armLeft,armRight,(_x,y)=>y>=151)};
+    // Check the isolated arm. Opaque hair behind a detached hand would hide a gap
+    // in a whole-sprite alpha test. Trace the actual shoulder, elbow and palm.
+    const layer=document.createElement('canvas');
+    layer.width=160; layer.height=144;
+    const ink=layer.getContext('2d',{willReadFrequently:true});
+    ink.setTransform(2,0,0,2,0,208);
+    waveMotion.breaks=[];
+    for(let frame=1;frame<96;frame++){
+      const time=frame/60;
+      ink.clearRect(0,-104,80,72);
+      drawWave(ink,time);
+      const a=ink.getImageData(0,0,160,144).data;
+      const {x,y,handX,handY,reveal}=waveAt(time);
+      function joined(x1,y1,x2,y2){
+        for(let i=0;i<=64;i++){
+          const col=Math.round(2*(x1+(x2-x1)*i/64));
+          const row=Math.round(208+2*(y1+(y2-y1)*i/64));
+          if(!(a[(row*160+col)*4+3]>=reveal*210))return false;
+        }
+        return true;
+      }
+      if(!joined(16,-72,x,y)||!joined(x,y,handX,handY))waveMotion.breaks.push(frame);
+    }
+    waveMotion.start=difference(pose('idle',0,0),pose('wave',0,0));
+    waveMotion.end=difference(pose('idle',0,1.6),pose('wave',1.6,1.6));
+    const movingCloth=flow=>{
+      player.draw('walk',0,0,1,false,{...travel,flow});return image();
+    };
+    const drapeA=movingCloth(.8),drapeB=movingCloth(-.8);
+    const drape={changes:difference(drapeA,drapeB),face:changesOutside(drapeA,drapeB,(_x,y)=>y>=170)};
     const staffStill=pose('skullStaff',0,0), staffMoving=pose('skullStaff',.34,0);
     const staff={changes:difference(staffStill,staffMoving),headChanges:changesOutside(staffStill,staffMoving,(_x,y)=>y>=141)};
     const gongSources=[], originalDrawPose=player.drawPose;
@@ -189,7 +222,7 @@ module.exports = async ({ win, captureDir }) => {
       }
     }
     const registration=Object.fromEntries([...player.sheets].map(([key,s])=>[key,s.cells.map(r=>({x:r.anchorX,width:r.width,height:r.height}))]));
-    canvas.remove(); return {entryChanges:difference(idle,start),singlePose,
+    canvas.remove(); return {entryChanges:difference(idle,start),singlePose,waveMotion,drape,
       blinkChanges,blinkOutside,blinkHeadOutside,blinkOutsideExamples,blinkReturn,staff,gongSources,gait,rootMinAlpha,
       facingLeft,facingRight,grabEntryChanges,dropEntryChanges,dropEndChanges,liftedBy,hit,walkSizing,registration,frames};
   })()`);
@@ -209,6 +242,13 @@ module.exports = async ({ win, captureDir }) => {
   // Drawing the eyelids can change rasterized coverage on a few distant silhouette edges.
   assert.ok(result.blinkOutside<=16,`Blink must leave the lower silhouette stable: ${JSON.stringify(result.blinkOutsideExamples)}`);
   assert.equal(result.blinkReturn,0,'Blink must reopen to the original eyes');
+  assert.ok(result.waveMotion.changes>300,'Palm should travel between the two wave extremes');
+  assert.deepEqual(result.waveMotion.breaks,[],'Hand must stay attached from shoulder to palm at 60 fps');
+  assert.equal(result.waveMotion.start,0,'Wave should start in the original stance');
+  assert.equal(result.waveMotion.end,0,'Wave should return to the original stance');
+  assert.equal(result.waveMotion.head,0,'A wave must keep the original face still');
+  assert.ok(result.drape.changes>100,'Hair, beads and garment must respond to inertia');
+  assert.equal(result.drape.face,0,'Inertia must not change the face');
   assert.ok(result.staff.changes>0,'Staff must move');
   assert.equal(result.staff.headChanges,0,'Staff must not move the eyes, brows, or hairline');
   assert.deepEqual(result.gongSources,[0,1,2,3].map(index=>({sheet:'gong',index})),

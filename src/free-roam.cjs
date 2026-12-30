@@ -70,9 +70,9 @@ function nearestSafePosition(point,area,protectedRects=[],size=SIZE) {
 function avoidanceState(point,area,protectedRects=[],controls={}) {
   if(controls?.dragging===true)return {yielding:false,hidden:false};
   if(controls?.visible===false||controls?.ready===false)return {yielding:false,hidden:true};
-  const target=nearestSafePosition(point,area,protectedRects);
+  const target=nearestSafePosition(point,area,protectedRects,controls.size);
   if(!target)return {yielding:false,hidden:true};
-  const needsExit=isBlocked(point,area,protectedRects)||distance(point,target)>.75;
+  const needsExit=isBlocked(point,area,protectedRects,controls.size)||distance(point,target)>.75;
   if(!needsExit)return {yielding:false,hidden:false};
   if(controls?.paused===true||controls?.resting===true)return {yielding:false,hidden:true};
   return {yielding:true,hidden:false};
@@ -134,7 +134,8 @@ function routeBetween(start,target,g) {
 }
 
 class FreeRoamMotion {
-  constructor(point,direction=-1,random=Math.random) {
+  constructor(point,direction=-1,random=Math.random,size=SIZE) {
+    this.size = size;
     this.direction=direction<0?-1:1;this.distance=0;this.random=random;this.reset(point);
   }
   reset(point) {
@@ -166,7 +167,7 @@ class FreeRoamMotion {
     const key=geometryKey(area,protectedRects);
     if(key!==this.geometryKey) {
       this.lastExit = this.escaping ? this.route[0] : null;
-      this.g=geometry(area,protectedRects);this.geometryKey=key;this.route=[];this.escaping=false;this.stop();
+      this.g=geometry(area,protectedRects,this.size);this.geometryKey=key;this.route=[];this.escaping=false;this.stop();
     }
     const g=this.g;
     const point={x:this.x,y:this.y};
