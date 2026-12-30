@@ -8,8 +8,8 @@
 
 ## Windows x64
 
-- 安装版：打开 `dist/` 中的 `Evan Setup 0.2.0.exe`，按向导选择安装目录。
-- 免安装版：把 `Evan-0.2.0-win.zip` 完整解压到一个文件夹，再打开里面的 `Evan.exe`。不要只从 ZIP 中单独取出 EXE，旁边的资源文件需要一起保留。
+- 安装版：打开 `dist/` 中的 `Evan Setup 0.2.1.exe`，按向导选择安装目录。
+- 免安装版：把 `Evan-0.2.1-win.zip` 完整解压到一个文件夹，再打开里面的 `Evan.exe`。不要只从 ZIP 中单独取出 EXE，旁边的资源文件需要一起保留。
 
 分支 CI 生成未签名的 Windows 测试包。Windows 的运行结果须在 Windows 环境单独验证。
 

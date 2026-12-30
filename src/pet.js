@@ -88,7 +88,7 @@ function frame(time) {
   legStrength += (strength - legStrength) * -Math.expm1(-delta / .065);
   if (strength === 0 && legStrength <= .015) legStrength = 0;
   const hover = !passthrough && !pointer && !grab && !walking && behavior.current === 'idle' && mouse;
-  const aim = hover ? Math.max(-1, Math.min(1, (mouse.x - innerWidth / 2) / (innerWidth * .27))) : null;
+  const aim = hover ? Math.max(-1, Math.min(1, (mouse.x - pet.offsetLeft - pet.clientWidth / 2) / (pet.clientWidth * .29))) : null;
   attention.step(delta, aim);
   const momentum = strength * ((travel.headingX ?? 0) * .74 + .18 * Math.sin(travel.distance / 2.3));
   const tug = grabAmountAt(grab, clock) * (.38 * Math.sin(clock * 5.6) + dragImpulse);
@@ -201,6 +201,10 @@ window.evan.onSettings(value => {
       value.manualWalking !== settings.manualWalking || value.movementStyle !== settings.movementStyle || value.observingMovement !== settings.observingMovement ||
       value.motion?.yielding !== travel.yielding) invalidateFrame();
   const sizeChanged = value.scale !== settings.scale;
+  if (sizeChanged) {
+    pet.style.setProperty('--pet-scale', value.scale);
+    player.displayScale = pet.clientWidth / 240;
+  }
   if (settings.obscured && !value.obscured && !reduced.matches && !pointer)
     pet.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: 'ease-out' });
   if (settings.manualWalking && !value.manualWalking) {

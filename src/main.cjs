@@ -176,6 +176,12 @@ function startForegroundProbe() {
 app.on('before-quit', stopForegroundProbe);
 function keepVisible(point) { return clampPosition(point, screen.getDisplayNearestPoint(point).workArea, petSize); }
 function currentArea(bounds = win.getBounds()) { return screen.getDisplayMatching(bounds).workArea; }
+function movePetWindow(x, y) {
+  // On fractional Windows displays setPosition can feed a rounded size back into
+  // the next move. Always provide the original dimensions, including during drag.
+  if (process.platform === 'win32') win.setBounds({ x, y, ...petSize }, false);
+  else win.setPosition(x, y, false);
+}
 function motionSnapshot(position) {
   if (!motion) return null;
   const [windowX,windowY] = position || win.getPosition();
@@ -216,13 +222,13 @@ function placeSafely() {
   const [x,y]=win.getPosition();
   const point=probeKnown&&nearestSafePosition({x,y},currentArea(),protectedRects,petSize);
   if(!point)return false;
-  win.setPosition(Math.round(point.x),Math.round(point.y));resetMotion();return true;
+  movePetWindow(Math.round(point.x),Math.round(point.y));resetMotion();return true;
 }
 function savePosition() {
   if (smoke || !win || win.isDestroyed()) return;
   const [x, y] = win.getPosition();
   try { fs.writeFileSync(stateFile, JSON.stringify({ x, y })); }
-  catch (error) { saved = false; console.warn('无法保存 Evan 的位置:', error.message); }
+  catch (error) { console.warn('无法保存 Evan 的位置:', error.message); }
 }
 function resetMotion() {
   if (motion && win && !win.isDestroyed()) {
@@ -244,11 +250,11 @@ function stepMotion(event, delta, walking) {
     motionDiagnostics.externalResets++;motion.reset({x,y});
   }
   const oldSpeed = Math.abs(motion.velocity);
-  const escaping = isBlocked({x,y},area,protectedRects);
+  const escaping = isBlocked({x,y},area,protectedRects,petSize);
   const result = motion.step(delta, walking || escaping || yielding, area, protectedRects);
   const nativeX = Math.round(result.x), nativeY = Math.round(result.y);
   const moved = nativeX !== x || nativeY !== y;
-  if (moved) { motionDiagnostics.nativeMoves++;win.setPosition(nativeX, nativeY, false); }
+  if (moved) { motionDiagnostics.nativeMoves++;movePetWindow(nativeX, nativeY); }
   // Read back only after a move to retain Cocoa's actual rounded frame position.
   const position = moved ? win.getPosition() : [x,y];
   if(moved) {
@@ -304,7 +310,16 @@ function action(name) {
 }
 function repositionPet() {
   const [x, y] = win.getPosition(), point = keepVisible({ x, y });
-  win.setPosition(point.x, point.y); resetMotion();publish(false);
+  if (point.x !== x || point.y !== y || Math.round(motion.x) !== x || Math.round(motion.y) !== y) {
+    movePetWindow(point.x, point.y);
+    resetMotion();
+  } else {
+    // A display notification can leave the window in place. Retain fractional
+    // progress and only replan if the work area or protected rectangles changed.
+    motion.step(0, false, currentArea(), protectedRects);
+    refreshAvoidance();
+  }
+  publish(false);
 }
 function finishDesktopDrag() {
   if (!drag) return;
@@ -418,7 +433,7 @@ function menu() {
     { label: '回到屏幕右下角', click: () => {
       const area = screen.getPrimaryDisplay().workArea;
       const point = clampPosition({ x: area.x + area.width - petSize.width - 24, y: area.y + area.height - petSize.height }, area, petSize);
-      stopWalking(); win.setPosition(point.x, point.y); resetMotion(); showPet(); savePosition(); action('idle');
+      stopWalking(); movePetWindow(point.x, point.y); resetMotion(); showPet(); savePosition(); action('idle');
     } },
     { type: 'separator' },
     { label: '隐藏 Evan', click: hidePet },
@@ -464,7 +479,7 @@ else {
         drag.moved = true;
         const cursor = screen.getCursorScreenPoint();
         const point = keepVisible({ x: drag.bounds.x + cursor.x - drag.cursor.x, y: drag.bounds.y + cursor.y - drag.cursor.y });
-        win.setPosition(point.x, point.y); resetMotion();
+        movePetWindow(point.x, point.y); resetMotion();
       },
       'pet:drag-end': finishDesktopDrag,
       'pet:passthrough': (_event, value) => {
@@ -540,7 +555,7 @@ else {
         features: [{ name: 'prefers-reduced-motion', value: reduce ? 'reduce' : 'no-preference' }]
       });
       const runSmoke=process.argv.includes('--profile-v16')?require('./performance-smoke.cjs'):require('./smoke.cjs');
-      await runSmoke({ win, app, openSettings, preferencesFile, action, change, settings, hidePet, showPet, motion, screen, setReducedMotion,
+      await runSmoke({ win, app, openSettings, preferencesFile, action, change, settings, hidePet, showPet, motion, screen, setReducedMotion, movePetWindow,
         getMotionDiagnostics,resetMotionDiagnostics,
         setCursorPoint: point => { readCursor = () => point; },
         getPassthrough: () => passthrough, setProtectedRects: rects => {

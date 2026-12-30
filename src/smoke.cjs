@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { SIZE } = require('./position.cjs');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-module.exports = async ({ win, app, openSettings, preferencesFile, action, change, settings, hidePet, showPet, motion, screen, setReducedMotion, getPassthrough, setCursorPoint,
+module.exports = async ({ win, app, openSettings, preferencesFile, action, change, settings, hidePet, showPet, motion, screen, setReducedMotion, movePetWindow, getPassthrough, setCursorPoint,
   setProtectedRects, getAutoHidden, getYielding }) => {
   const evaluate = code => win.webContents.executeJavaScript(code);
   const snapshot = () => evaluate('window.petDiagnostics.snapshot()');
@@ -69,6 +69,11 @@ module.exports = async ({ win, app, openSettings, preferencesFile, action, chang
     assert.equal((await snapshot()).state,'idle','A click response must return to quiet idle');
     await delay(400);assert.deepEqual(win.getPosition(),quietPosition);
     assert.notEqual((await snapshot()).renderState,'walk','Stationary companion must not keep stepping in place');
+    const frameSize=async () => ({
+      bounds:win.getBounds(), content:win.getContentBounds(),
+      css:await evaluate("(() => {const c=document.querySelector('#sprite');return [innerWidth,innerHeight,c.clientWidth,c.clientHeight]})()")
+    });
+    console.log('Initial pet size:', JSON.stringify(await frameSize()));
     assert.deepEqual(win.getSize(), [SIZE.width, SIZE.height]);
     assert.deepEqual(await evaluate(`(() => {
       const rect = document.querySelector('#pet').getBoundingClientRect();
@@ -226,6 +231,11 @@ module.exports = async ({ win, app, openSettings, preferencesFile, action, chang
     assert.equal((await snapshot()).state,'sleep',`Rest did not advance: ${JSON.stringify(await snapshot())}`);
     change({ resting: false });
     const [startX,startY]=win.getPosition();motion.reset({x:startX,y:startY});motion.random=()=>.25;
+    // Display notifications must not round off a step when the native frame didn't move.
+    const smallStep=motion.step(.025,true,screen.getDisplayMatching(win.getBounds()).workArea);
+    assert.ok(smallStep.speed > 0 && Math.hypot(smallStep.offsetX,smallStep.offsetY) > 0);
+    screen.emit('display-metrics-changed', {}, screen.getDisplayMatching(win.getBounds()), ['workArea']);
+    assert.deepEqual(motion.snapshot(),smallStep,'An unchanged display must preserve subpixel motion');
     action('walk'); const before = win.getPosition(); await delay(1000);
     const after = win.getPosition();
     if (!(await snapshot()).reduced) assert.notDeepEqual(after, before);
@@ -253,6 +263,10 @@ module.exports = async ({ win, app, openSettings, preferencesFile, action, chang
       assert.ok(Math.abs(samples[i].motion.offsetX) <= .5);
       assert.ok(Math.abs(samples[i].motion.offsetY) <= .5);
     }
+    const afterWalking=await frameSize();
+    console.log('Pet size after movement:', JSON.stringify(afterWalking));
+    assert.deepEqual(afterWalking.css.slice(2),[192,208],'Walking must preserve the sprite dimensions');
+    assert.deepEqual(win.getSize(),[SIZE.width,SIZE.height],'Window size must not accumulate rounding while walking');
     const mouseInput = (type,x,y,buttons) => win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {
       type,x,y,button:'left',buttons,clickCount:1
     });
@@ -343,13 +357,13 @@ module.exports = async ({ win, app, openSettings, preferencesFile, action, chang
         sample.motion.y>=area.y-.5&&sample.motion.y<=area.y+area.height-SIZE.height+.5,
         'Two-dimensional roaming must stay on the current display');
     }
-    win.setPosition(area.x + Math.max(0, area.width - SIZE.width) - 1, win.getPosition()[1]);
+    movePetWindow(area.x + Math.max(0, area.width - SIZE.width) - 1, win.getPosition()[1]);
     motion.direction = 1; motion.reset({x:win.getPosition()[0],y:win.getPosition()[1]}); action('walk');
     await delay(200); change({ roaming: false, resting: true }); await delay(100);
     assert.equal((await snapshot()).motion.turning, false);
     assert.notEqual((await snapshot()).renderState, 'walk');
     change({ roaming: true, resting: false });
-    win.setPosition(area.x + Math.max(0, area.width - SIZE.width) - 1, win.getPosition()[1]);
+    movePetWindow(area.x + Math.max(0, area.width - SIZE.width) - 1, win.getPosition()[1]);
     motion.direction = 1; motion.reset({x:win.getPosition()[0],y:win.getPosition()[1]}); action('walk');
     await delay(1000); assert.equal((await snapshot()).motion.direction, -1);
     assert.ok(win.getPosition()[0] <= area.x + area.width - SIZE.width);
@@ -368,7 +382,7 @@ module.exports = async ({ win, app, openSettings, preferencesFile, action, chang
       win.emit('blur');assert.equal(win.getOpacity(),0,'Returning to typing must never extend a forced reveal');
       await evaluate('window.evan.dragStart()');await delay(40);
       const dropped=[Math.round(area.x+(area.width-SIZE.width)/2),win.getPosition()[1]];
-      win.setPosition(...dropped); await evaluate('window.evan.dragEnd()'); await delay(100);
+      movePetWindow(...dropped); await evaluate('window.evan.dragEnd()'); await delay(100);
       assert.equal(settings.roaming,true,'A manual drop must preserve the free-roaming preference');
       assert.equal(win.getOpacity(),0,'Dropping the pet must restore content protection immediately');
       setProtectedRects([area]); await delay(50);const fullScreenPosition=win.getPosition();
@@ -380,7 +394,7 @@ module.exports = async ({ win, app, openSettings, preferencesFile, action, chang
       assert.equal(win.getOpacity(),1);assert.notDeepEqual(win.getPosition(),fullScreenPosition);
       change({roaming:false,paused:true});
       const point={x:Math.round(area.x+(area.width-SIZE.width)/2),y:Math.round(area.y+(area.height-SIZE.height)/2)};
-      win.setPosition(point.x,point.y);motion.reset(point);
+      movePetWindow(point.x,point.y);motion.reset(point);
       const reading={x:point.x+SIZE.width-20,y:point.y+80,width:60,height:80};
       setProtectedRects([reading]);assert.equal(win.getOpacity(),0);
       assert.equal(getYielding(),false,'Pause must still prevent automatic movement');
@@ -403,7 +417,7 @@ module.exports = async ({ win, app, openSettings, preferencesFile, action, chang
       assert.deepEqual(win.getPosition(),settled,'After yielding the default companion must stay put');
       assert.equal((await snapshot()).motion.speed,0);assert.notEqual((await snapshot()).renderState,'walk');
       assert.equal(settings.roaming,false);assert.equal(settings.manualWalking,false);
-      change({paused:true});win.setPosition(point.x,point.y);motion.reset(point);
+      change({paused:true});movePetWindow(point.x,point.y);motion.reset(point);
       setProtectedRects([reading]);change({paused:false});action('idle');await delay(150);
       const [retargetX,retargetY]=win.getPosition();
       const nextReading={x:retargetX-50,y:retargetY+80,width:60,height:80};
@@ -412,7 +426,7 @@ module.exports = async ({ win, app, openSettings, preferencesFile, action, chang
       setProtectedRects([]);
       const interrupted=win.getPosition();assert.equal(getYielding(),false);await delay(600);
       assert.deepEqual(win.getPosition(),interrupted,'A window moved away must cancel the old escape route');
-      change({paused:true});win.setPosition(point.x,point.y);motion.reset(point);
+      change({paused:true});movePetWindow(point.x,point.y);motion.reset(point);
       const lowerReading={x:point.x+70,y:point.y+SIZE.height-20,width:60,height:60};
       setProtectedRects([lowerReading]);change({paused:false});action('idle');
       for(let i=0;i<20&&!getYielding();i++)await delay(50);
@@ -500,7 +514,7 @@ module.exports = async ({ win, app, openSettings, preferencesFile, action, chang
     }
     if (process.argv.includes('--record-roaming')) {
       const dir = path.join(app.getPath('temp'), 'evan-roaming-preview'); fs.mkdirSync(dir, { recursive: true });
-      win.setPosition(area.x + Math.min(600, Math.max(0, area.width - SIZE.width - 30)), win.getPosition()[1]);
+      movePetWindow(area.x + Math.min(600, Math.max(0, area.width - SIZE.width - 30)), win.getPosition()[1]);
       motion.direction = -1; motion.reset({x:win.getPosition()[0],y:win.getPosition()[1]}); action('walk');
       const origin = win.getPosition()[0], began = performance.now();
       for (let i = 0; i < 240; i++) {
