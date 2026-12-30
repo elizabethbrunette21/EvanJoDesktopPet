@@ -6,6 +6,27 @@
 
 分支构建是测试包。正式分发前需核对 Developer ID 签名、时间戳和 Apple 公证状态。
 
+### 用 Xcode 准备 Mac 公证
+
+已配置 Developer ID Application 和 Xcode 开发者账号时，可以把签名和公证分开。以下示例用一个新的构建目录，保留之前的归档和安装包。
+
+```sh
+out=dist/companion-0.2.1
+npm run release:mac -- --config.directories.output="$out" --config.mac.notarize=false
+python3 scripts/prepare-mac-archive.py "$out/mac-universal/Evan.app" "$out/xcode"
+```
+
+脚本检查应用标识、版本、双架构、签名、加固运行时和时间戳。它会在新的本地目录生成 `Evan.xcarchive`、`export.plist` 和 `upload.plist`。签名信息留在本机。使用 `export.plist` 可先在本地导出，脚本本身不会上传应用。
+
+取得上传授权后，才用 Xcode 将归档提交给 Apple 公证。
+
+```sh
+xcodebuild -exportArchive -archivePath "$out/xcode/Evan.xcarchive" \
+  -exportOptionsPlist "$out/xcode/upload.plist" -exportPath "$out/xcode/upload"
+```
+
+上传完成后等待 Apple 审核。取本次归档中 `Submissions` 下对应的 `Evan.app`，用 `ditto` 复制到新的交付目录。在该副本上执行 `xcrun stapler staple` 和 `xcrun stapler validate`，再用 `codesign --verify --strict --deep` 和 `spctl --assess --type execute --verbose=4` 核验。Gatekeeper 应返回 `accepted` 和 `Notarized Developer ID`。将附票据的应用打包为 ZIP，重新解压并复查签名、票据和启动行为。构建时生成的原始 DMG 和 ZIP 需要各自核验。
+
 ## Windows x64
 
 - 安装版：打开 `dist/` 中的 `Evan Setup 0.2.1.exe`，按向导选择安装目录。
