@@ -1,4 +1,4 @@
-import { smoothstep } from './motion.mjs';
+import { CLIPS, smoothstep } from './motion.mjs';
 
 function cut(image, contour, pivotX, pivotY) {
   const xs = contour.map(p => p[0]), ys = contour.map(p => p[1]);
@@ -14,75 +14,68 @@ function cut(image, contour, pivotX, pivotY) {
   return { image: piece, x: x - pivotX, y: y - pivotY };
 }
 
-// The gesture grows out of the exposed shoulder beside the inner strand of beads.
-// Coordinates are in the standing pose's logical space relative to its baseline.
+// The palm swings out of the gap between the bead string and the outer lock.
+// Keep the elbow moving all the way home, including the last few frames.
 export function waveAt(elapsed) {
-  const time = Math.min(elapsed, 1.6 - elapsed);
-  const reveal = smoothstep(time / .09);
-  const reach = smoothstep((time - .09) / .245);
-  const lift = smoothstep((time - .09) / .31);
+  const time = Math.min(elapsed, CLIPS.wave.seconds - elapsed);
+  const reach = smoothstep(time / .32);
+  const lift = smoothstep((time - .025) / .375);
   const phase = Math.max(0, Math.min(1, (elapsed - .34) / .92));
   const swing = Math.cos(4 * Math.PI * phase) * (1 - .12 * smoothstep(phase));
-  const angle = 2.61 * (1 - lift) + lift * (.31 + .46 * swing);
-  // A short, rigid forearm unfolds from the tucked pose. Its dimensions
-  // stay fixed as it rotates, including during the lift and return.
-  const x = 28 + reach * (7 + .55 * swing * lift);
-  const y = -65 + reach * (6.5 + 1.6 * (1 - lift));
+  const angle = 2.56 * (1 - lift) + lift * (.31 + .46 * swing);
+  const x = 21.45 + reach * (14.65 + .55 * swing * lift);
+  const y = -73.8 + reach * (15.3 + 3.4 * (1 - lift));
   const length = 15;
-  return { reveal, lift, angle, x, y, length,
+  return { open: smoothstep(time / .175), reach, lift, angle, x, y, length,
     handX: x + Math.sin(angle) * length,
     handY: y - Math.cos(angle) * length };
 }
 
 export function drawWave(ctx, elapsed) {
   const pose = waveAt(elapsed);
-  if (!pose.reveal) return;
+  if (!pose.reach) return;
   ctx.save();
-  ctx.globalAlpha *= pose.reveal;
-  // The standing hand sits between a bead string and the lock of hair.
-  // Continue the dark lock behind the elbow while that hand is lifted.
+  // Leave the inner lock and its pendant in front of the shoulder. Narrow the
+  // exposed area into the original wrist as the hand slips behind the hair.
+  if (pose.open < 1) {
+    ctx.beginPath();
+    ctx.rect(30,-85,32 * pose.open,46);
+    ctx.clip();
+  }
+  ctx.beginPath();
+  ctx.moveTo(30,-85);
+  ctx.lineTo(30,-70);
+  ctx.bezierCurveTo(31.1,-69,31.4,-65.6,30,-64);
+  ctx.lineTo(30,-39);
+  ctx.lineTo(62,-39);
+  ctx.lineTo(62,-85);
+  ctx.closePath();
+  ctx.clip();
+  // The moving arm and the backing over the resting wrist share one mask.
   ctx.fillStyle = '#2c1919';
   ctx.beginPath();
-  ctx.moveTo(29.6,-72.1);
+  ctx.moveTo(29,-72.1);
   ctx.lineTo(37.3,-69);
   ctx.lineTo(35.6,-50.1);
   ctx.lineTo(29,-55);
-  ctx.quadraticCurveTo(28.4,-59,31,-65);
   ctx.closePath();
   ctx.fill();
-  ctx.restore();
   drawWaveArm(ctx, pose);
-}
-
-// Keep the arm independent of its backing so we can check the real silhouette.
-// Fade in the tucked pose as a unit to keep internal strokes hidden.
-let tucked;
-export function drawWaveArm(ctx, pose) {
-  if (!pose.reveal) return;
-  if (pose.reveal === 1) return drawArm(ctx, pose);
-  if (!tucked) {
-    tucked = document.createElement('canvas');
-    tucked.width = 160;
-    tucked.height = 160;
-    const ink = tucked.getContext('2d');
-    ink.scale(4,4);
-    ink.translate(-6,84);
-    drawArm(ink, waveAt(0));
-  }
-  ctx.save();
-  ctx.globalAlpha *= pose.reveal;
-  ctx.drawImage(tucked,6,-84,40,40);
   ctx.restore();
 }
 
-function drawArm(ctx, {angle, x, y, length}) {
+export function drawWaveArm(ctx, { angle, x, y, length, reach }) {
   ctx.save();
   // Root stays fixed under the gold collar. Both segments share the same elbow.
   const arm = new Path2D();
+  // At rest the outside edge follows the small patch of skin in the base art.
+  // Round the bend as the elbow comes forward to meet the rigid forearm.
+  const bend = Math.sin(Math.PI * reach);
   arm.moveTo(15,-77);
-  arm.quadraticCurveTo(23,-75,x+3,y-5);
-  arm.bezierCurveTo(x+6.7,y-2,x+5.8,y+5.4,x-1,y+5.4);
-  arm.quadraticCurveTo(24,y+5,18,-61);
+  arm.quadraticCurveTo(26,-74,37.15 + .35*reach - 1.7*bend,-68.7 + 4*reach + 1.8*bend);
+  arm.bezierCurveTo(37 + 8*reach,-63,35 + 7*reach,-56 + 3*reach,
+    35.5 + .5*reach - 2*bend,-51.6 - 1.7*reach - 2.4*bend);
+  arm.bezierCurveTo(31,-52.5 - 1.9*reach - 2*bend,27,-58,18,-61);
   arm.quadraticCurveTo(18,-68,12,-72);
   arm.closePath();
   const palm = new Path2D();
@@ -107,18 +100,17 @@ function drawArm(ctx, {angle, x, y, length}) {
   skin.addColorStop(0,'#ffded1');
   skin.addColorStop(1,'#ffede4');
   ctx.fillStyle = skin;
-  ctx.save();
+  ctx.fill(forearm);
+  // The gold band travels with the elbow and slides back behind the beads.
   ctx.clip(arm);
   ctx.beginPath();
-  ctx.moveTo(29,-74);
-  ctx.quadraticCurveTo(22,-69,22,-56);
+  ctx.moveTo(x+3.5,y-15);
+  ctx.quadraticCurveTo(x-5.3,y-6,x-4.1,y+10);
   ctx.lineWidth = 5.5;
   ctx.stroke();
   ctx.strokeStyle = '#e3a944';
   ctx.lineWidth = 2.7;
   ctx.stroke();
-  ctx.restore();
-  ctx.fill(forearm);
   ctx.restore();
 }
 

@@ -53,10 +53,10 @@ test('手臂完成两轮摆动，坐下与起身可逆，转身发片先遮挡�
   assert.equal(samples[0].lift,0);
   assert.equal(samples.at(-1).lift,0);
   for (const [i,pose] of samples.entries()) {
-    const {x,y,handX,handY,lift,reveal} = pose;
+    const {x,y,handX,handY,lift,open} = pose;
     assert.ok(Math.abs(Math.hypot(handX-x,handY-y)-15)<1e-9, '抬手和收回时前臂不能伸长');
     if (lift === 1) {
-      assert.equal(reveal,1);
+      assert.equal(open,1);
       assert.ok(handY<y && handX>30 && handX<47);
     }
     if (i) assert.ok(Math.hypot(handX-samples[i-1].handX,handY-samples[i-1].handY)<2);
@@ -70,6 +70,22 @@ test('手臂完成两轮摆动，坐下与起身可逆，转身发片先遮挡�
     assert.ok(Math.abs(turnAt(t).sweep-turnAt(2.2-t).sweep)<1e-9);
   }
   assert.ok(turnAt(.46).sweep>.4); assert.equal(turnAt(0).sweep,0);
+});
+
+test('收手时掌心一直回到珠串后，最后几帧没有停住等淡出', () => {
+  for (const rate of [30,60,120]) {
+    const samples = Array.from({length: Math.round(rate * .2)+1}, (_,i) => waveAt(1.6-i/rate));
+    const tucked = samples[0];
+    assert.equal(tucked.open,0);
+    assert.ok(tucked.handX < 30 && tucked.handY < -58);
+    for (let i=1; i<samples.length; i++) {
+      const current = samples[i], prior = samples[i-1];
+      assert.ok(current.handX > prior.handX);
+      assert.ok(current.open >= prior.open);
+      assert.ok(Math.abs(current.open-waveAt(i/rate).open)<1e-8);
+    }
+    assert.ok(samples.at(-1).handX > 42);
+  }
 });
 
 test('发尾和衣摆滞后于移动方向，改变帧率不影响收势', () => {

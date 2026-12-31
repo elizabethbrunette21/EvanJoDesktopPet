@@ -74,37 +74,47 @@ module.exports = async ({ win, captureDir }) => {
     ink.setTransform(2,0,0,2,0,208);
     waveMotion.breaks=[];
     waveMotion.sizeChanges=[];
+    waveMotion.strandChanges=[];
+    const strand = () => ctx.getImageData(Math.ceil(91*ratio),Math.ceil(177*ratio),
+      Math.floor(3*ratio),Math.floor(24*ratio)).data;
+    player.draw('idle',0,0,-1,false,travel);
+    const standingStrand = strand();
     for(let frame=1;frame<96;frame++){
       const time=frame/60;
       ink.clearRect(0,-104,80,72);
       const pose=waveAt(time);
       drawWaveArm(ink,pose);
       const a=ink.getImageData(0,0,160,144).data;
-      const {x,y,handX,handY,reveal,angle}=pose;
+      const {x,y,handX,handY,open,angle}=pose;
       // Test the exposed semicircle of the palm. At the inward turn the
       // upper arm is right behind its base, so a full cross-section includes both.
-      if (reveal === 1) {
-        const alphaAt = (r,theta) => {
-          const col = Math.floor(2*(handX+r*Math.sin(theta)));
-          const row = Math.floor(208+2*(handY-r*Math.cos(theta)));
-          return a[(row*160+col)*4+3];
-        };
-        const rays = [angle-Math.PI/4, angle, angle+Math.PI/4];
-        if (rays.some(theta=>alphaAt(6.25,theta)<210 || alphaAt(8.1,theta)>32))
-          waveMotion.sizeChanges.push(frame);
-      }
+      const alphaAt = (r,theta) => {
+        const col = Math.floor(2*(handX+r*Math.sin(theta)));
+        const row = Math.floor(208+2*(handY-r*Math.cos(theta)));
+        return a[(row*160+col)*4+3];
+      };
+      const rays = [angle-Math.PI/4, angle, angle+Math.PI/4];
+      if (rays.some(theta=>alphaAt(6.25,theta)<210 || (open===1 && alphaAt(8.1,theta)>32)))
+        waveMotion.sizeChanges.push(frame);
       function joined(x1,y1,x2,y2){
         for(let i=0;i<=64;i++){
           const col=Math.round(2*(x1+(x2-x1)*i/64));
           const row=Math.round(208+2*(y1+(y2-y1)*i/64));
-          if(!(a[(row*160+col)*4+3]>=reveal*210))return false;
+          if(a[(row*160+col)*4+3]<210)return false;
         }
         return true;
       }
       if(!joined(16,-72,x,y)||!joined(x,y,handX,handY))waveMotion.breaks.push(frame);
+      // Check the composite too. A full-arm fade can pass both endpoint tests
+      // while the beads and the parked hand show through the moving arm.
+      player.draw('wave',time,time,-1,false,travel);
+      if(difference(strand(),standingStrand))waveMotion.strandChanges.push(frame);
     }
     waveMotion.start=difference(pose('idle',0,0),pose('wave',0,0));
     waveMotion.end=difference(pose('idle',0,1.6),pose('wave',1.6,1.6));
+    // By the last three frames only the original gap between the locks remains.
+    waveMotion.tuck=changesOutside(pose('idle',0,1.55),pose('wave',1.55,1.55),
+      (x,y)=>x>=80||x<54||y<160||y>208);
     const movingCloth=flow=>{
       player.draw('walk',0,0,1,false,{...travel,flow});return image();
     };
@@ -259,6 +269,8 @@ module.exports = async ({ win, captureDir }) => {
   assert.ok(result.waveMotion.changes>300,'Palm should travel between the two wave extremes');
   assert.deepEqual(result.waveMotion.sizeChanges,[],'Palm must stay small and keep its size throughout the wave');
   assert.deepEqual(result.waveMotion.breaks,[],'Hand must stay attached from shoulder to palm at 60 fps');
+  assert.deepEqual(result.waveMotion.strandChanges,[],'The inner strand must stay in front of the waving arm');
+  assert.equal(result.waveMotion.tuck,0,'A second palm must not linger outside the hair before idle');
   assert.equal(result.waveMotion.start,0,'Wave should start in the original stance');
   assert.equal(result.waveMotion.end,0,'Wave should return to the original stance');
   assert.equal(result.waveMotion.head,0,'A wave must keep the original face still');
