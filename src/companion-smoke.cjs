@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { readPreferences } = require('./preferences.cjs');
-const { sizeFor } = require('./position.cjs');
+const { sizeFor, resizedBounds } = require('./position.cjs');
 const delay = ms => new Promise(resolve => setTimeout(resolve,ms));
 async function until(check, description) {
   for (let i=0; i<60; i++) {
@@ -11,7 +11,7 @@ async function until(check, description) {
   throw new Error(description);
 }
 
-module.exports = async ({openSettings,preferencesFile,win,settings,action,setCursorPoint,getPassthrough,checkSize}) => {
+module.exports = async ({openSettings,preferencesFile,win,settings,action,setCursorPoint,getPassthrough,checkSize,petBounds,screen,mouseInput}) => {
   const panel = await openSettings();
   const inspect = code => panel.webContents.executeJavaScript(code);
   const pet = code => win.webContents.executeJavaScript(code);
@@ -39,20 +39,31 @@ module.exports = async ({openSettings,preferencesFile,win,settings,action,setCur
   assert.equal(await pet('document.querySelector("#bubble").hidden'),true);
   action('idle');
   for(const scale of [.75,1.25,1]){
+    const previous = petBounds();
     await choose('scale',scale);
     const {width,height}=sizeFor(scale);
     await until(()=>pet('document.querySelector("#sprite").clientWidth === '+(width-16)), 'Renderer size mismatch');
-    await checkSize('Pet scale ' + scale, {width,height});
-    const {x,y}=win.getContentBounds();
+    const layout = await checkSize('Pet scale ' + scale, {width,height});
+    const bounds = petBounds(), workspace = win.getContentBounds();
+    const area = screen.getDisplayMatching(previous).workArea;
+    assert.deepEqual(bounds,resizedBounds(previous,{width,height},area),'Resizing moved the foot anchor');
+    const x = workspace.x+layout.x, y = workspace.y+layout.y;
+    assert.deepEqual([x,y],[bounds.x,bounds.y],'Rendered pet does not match the resized desktop position');
     setCursorPoint({x:x+2,y:y+2});
     await until(getPassthrough,'Corner must stay transparent');
-    setCursorPoint({x:x+width/2+Math.round(26*scale),y:y+48+Math.round(104*scale)});
+    const faceX = width/2+Math.round(26*scale), faceY = 48+Math.round(104*scale);
+    setCursorPoint({x:x+faceX,y:y+faceY});
     await until(()=>!getPassthrough(),'Face should be interactive');
     if (scale === 1.25) {
       await until(()=>pet('window.petDiagnostics.snapshot().gaze>.1'),'Gaze did not follow the pointer');
-      setCursorPoint({x:x-5,y:y-5});
-      await until(()=>pet('window.petDiagnostics.snapshot().gaze===0'),'Gaze did not settle');
     }
+    await mouseInput('mousePressed',faceX,faceY,1);
+    await mouseInput('mouseReleased',faceX,faceY,0);
+    await until(()=>pet('!!window.petDiagnostics.snapshot().response'),'Click missed the resized pet');
+    action('idle');
+    setCursorPoint({x:x-5,y:y-5});
+    await until(getPassthrough,'Workspace outside the pet must pass through clicks');
+    if (scale === 1.25) await until(()=>pet('window.petDiagnostics.snapshot().gaze===0'),'Gaze did not settle');
   }
   await choose('bubbles',true);
   await choose('frequency','normal');

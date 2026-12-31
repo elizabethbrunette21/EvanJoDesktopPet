@@ -11,7 +11,7 @@
 已配置 Developer ID Application 和 Xcode 开发者账号时，可以把签名和公证分开。以下示例用一个新的构建目录，保留之前的归档和安装包。
 
 ```sh
-out=dist/companion-0.2.1
+out=dist/smooth-0.2.2
 npm run release:mac -- --config.directories.output="$out" --config.mac.notarize=false
 python3 scripts/prepare-mac-archive.py "$out/mac-universal/Evan.app" "$out/xcode"
 ```
@@ -29,8 +29,8 @@ xcodebuild -exportArchive -archivePath "$out/xcode/Evan.xcarchive" \
 
 ## Windows x64
 
-- 安装版：打开 `dist/` 中的 `Evan Setup 0.2.1.exe`，按向导选择安装目录。
-- 免安装版：把 `Evan-0.2.1-win.zip` 完整解压到一个文件夹，再打开里面的 `Evan.exe`。不要只从 ZIP 中单独取出 EXE，旁边的资源文件需要一起保留。
+- 安装版：打开 `dist/` 中的 `Evan Setup 0.2.2.exe`，按向导选择安装目录。
+- 免安装版：把 `Evan-0.2.2-win.zip` 完整解压到一个文件夹，再打开里面的 `Evan.exe`。不要只从 ZIP 中单独取出 EXE，旁边的资源文件需要一起保留。
 
 分支 CI 生成未签名的 Windows 测试包。Windows 的运行结果须在 Windows 环境单独验证。
 

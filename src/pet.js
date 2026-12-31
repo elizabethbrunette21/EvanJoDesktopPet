@@ -6,6 +6,15 @@ import { MotionStepper } from './motion-step.mjs';
 import { WHOLE_LEG_STEP_DISTANCE } from './generated-leg-rig-v9.mjs';
 const pet = document.querySelector('#pet'), bubble = document.querySelector('#bubble'), status = document.querySelector('#status');
 const behavior = new Behavior(), player = new SpritePlayer(document.querySelector('#sprite'));
+const frameRoot = document.querySelector('main');
+let paintedMotion;
+function placeFrame() {
+  if (travel.localX === undefined) return;
+  if (travel.localX !== paintedMotion?.localX || travel.localY !== paintedMotion?.localY) {
+    frameRoot.style.transform = `translate3d(${travel.localX}px, ${travel.localY}px, 0)`;
+  }
+  paintedMotion = travel;
+}
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 let settings = { paused: false, resting: false, visible: true, direction: -1, roaming: false, manualWalking: false,
   movementStyle: 'legs', observingMovement: false };
@@ -31,6 +40,7 @@ const stepper = new MotionStepper(async (delta, walking) => {
 });
 function draw(still = false) {
   const start = performance.now();
+  placeFrame();
   player.resize();
   const moving = travel.speed > .5 || legStrength > .015;
   const wantsWalk = travel.yielding || (moving && !behavior.response && behavior.current !== 'dragged')
@@ -41,7 +51,7 @@ function draw(still = false) {
   if (grab && !grab.held && grabAmount === 0 && (legStrength === 0 || state === 'walk')) grab = null;
   // The source art faces screen left before mirroring.
   player.draw(state, behavior.elapsed, clock, -travel.direction, still, {
-    ...travel, flow: drape.offset, gaze: attention.gaze, movementStyle: settings.movementStyle, responsePhase: behavior.response?.phase,
+    ...travel, offsetX: 0, offsetY: 0, flow: drape.offset, gaze: attention.gaze, movementStyle: settings.movementStyle, responsePhase: behavior.response?.phase,
     waking: behavior.current === 'sit' && behavior.queue[0] === 'stretch',
     phase: travel.distance / (settings.movementStyle === 'legs' ? WHOLE_LEG_STEP_DISTANCE : 20) * Math.PI * 2,
     strength: legStrength, grabAmount: grab ? grabAmount : undefined
@@ -88,7 +98,7 @@ function frame(time) {
   legStrength += (strength - legStrength) * -Math.expm1(-delta / .065);
   if (strength === 0 && legStrength <= .015) legStrength = 0;
   const hover = !passthrough && !pointer && !grab && !walking && behavior.current === 'idle' && mouse;
-  const aim = hover ? Math.max(-1, Math.min(1, (mouse.x - pet.offsetLeft - pet.clientWidth / 2) / (pet.clientWidth * .29))) : null;
+  const aim = hover ? Math.max(-1, Math.min(1, (mouse.x - travel.localX - pet.offsetLeft - pet.clientWidth / 2) / (pet.clientWidth * .29))) : null;
   attention.step(delta, aim);
   const momentum = strength * ((travel.headingX ?? 0) * .74 + .18 * Math.sin(travel.distance / 2.3));
   const tug = grabAmountAt(grab, clock) * (.38 * Math.sin(clock * 5.6) + dragImpulse);
@@ -202,7 +212,7 @@ window.evan.onSettings(value => {
       value.motion?.yielding !== travel.yielding) invalidateFrame();
   const sizeChanged = value.scale !== settings.scale;
   if (sizeChanged) {
-    pet.style.setProperty('--pet-scale', value.scale);
+    frameRoot.style.setProperty('--pet-scale', value.scale);
     player.displayScale = pet.clientWidth / 240;
   }
   if (settings.obscured && !value.obscured && !reduced.matches && !pointer)
@@ -217,7 +227,14 @@ window.evan.onSettings(value => {
   settings = value;
   behavior.setFrequency(value.frequency);
   behavior.setRoaming(value.roaming);
-  if (value.motion && !pointer) travel = value.motion;
+  if (value.motion) {
+    travel = value.motion;
+    // A drag, a screen change or a paused resize need not start a frame loop.
+    if (pointer || settings.paused || !running || sizeChanged) {
+      placeFrame();
+      if (loaded) updatePassthrough();
+    }
+  }
   if (value.resting !== wasResting) behavior.setRest(value.resting);
   if (loaded && (sizeChanged || !value.bubbles)) {
     if (!value.bubbles) bubble.hidden = true;
@@ -244,7 +261,7 @@ try {
     ready: loaded, sheets: player.sheets.size, paused: behavior.paused, reduced: behavior.reduced, visible: settings.visible, clock,
     movementStyle: settings.movementStyle, observingMovement: settings.observingMovement, manualWalking: settings.manualWalking, passthrough,
     renderFacing: -player.lastSample?.direction, grabAmount: player.lastSample?.travel.grabAmount ?? 0,
-    motion: { ...travel }, renderP95Ms: percentile(drawTimes, .95), frameP95Ms: percentile(frameTimes, .95),
+    motion: { ...travel }, paintedMotion: { ...paintedMotion }, renderP95Ms: percentile(drawTimes, .95), frameP95Ms: percentile(frameTimes, .95),
     timing: { samples: frameTimes.length, frameP50Ms: percentile(frameTimes,.5), frameP99Ms: percentile(frameTimes,.99),
       frameMaxMs: Math.max(0,...frameTimes), framesOver25Ms: frameTimes.filter(t=>t>25).length,
       stepP99Ms: percentile(stepTimes,.99), stepMaxMs: Math.max(0,...stepTimes),

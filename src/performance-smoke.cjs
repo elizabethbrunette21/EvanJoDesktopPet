@@ -14,14 +14,14 @@ function statistics(values, cadence = false) {
 }
 
 module.exports = async function profile({win,app,action,change,settings,motion,screen,setReducedMotion,setProtectedRects,
-  getMotionDiagnostics,resetMotionDiagnostics,setCursorPoint}) {
+  getMotionDiagnostics,resetMotionDiagnostics,setCursorPoint,petBounds,movePetWindow,publish}) {
   const quick = process.argv.includes('--profile-quick');
   const durations = quick ? [2000,2000,8000] : [120000,120000,600000];
   const label = process.env.EVAN_PROFILE_LABEL || 'v16';
   const destination = process.env.EVAN_PROFILE_OUTPUT || path.resolve('output/performance-v16',`${label}-${Date.now()}`);
   fs.mkdirSync(destination,{recursive:true});
   const evaluate = code => win.webContents.executeJavaScript(code);
-  let fixture, nativeTimer, scenarioTimer, nativeRecording=false;
+  let fixture, nativeControl, nativeTimer, scenarioTimer, nativeRecording=false, exitCode=1;
   const nativeIgnore = win.setIgnoreMouseEvents.bind(win);
   // Benchmark windows must never intercept the user's real mouse clicks.
   win.setIgnoreMouseEvents = () => nativeIgnore(true);
@@ -79,8 +79,13 @@ module.exports = async function profile({win,app,action,change,settings,motion,s
         };probe.raf=requestAnimationFrame(frame);
       });
     })()`);
-    const area = screen.getDisplayMatching(win.getBounds()).workArea;
+    // profile-v16.cjs can also inject this probe into the old small-window build.
+    const bounds = petBounds || (() => win.getBounds());
+    const {width,height} = bounds();
+    const area = screen.getDisplayMatching(bounds()).workArea;
+    const center = {x:Math.round(area.x+(area.width-width)/2),y:Math.round(area.y+(area.height-height)/2)};
     report.display={...area};
+    report.layout={mode:petBounds?'fixed-stage':'legacy-window',host:win.getBounds(),pet:bounds()};
     const phase = async (name,mode,duration,setup,finish) => {
       if(setup)await setup();await delay(500);
       if(resetMotionDiagnostics)resetMotionDiagnostics();
@@ -99,41 +104,80 @@ module.exports = async function profile({win,app,action,change,settings,motion,s
     await phase('render-only','render',durations[0]);
     const nativeMs=[],nativeScheduleMs=[],nativePositions=[];
     await phase('native-only','native',durations[1],async()=>{
-      await evaluate("window.__evanProfileV16.player.draw('idle',0,0,1,true,{movementStyle:'legs',strength:0})");
+      // Only this isolated, click-through control moves. Keep the actual stage stationary.
+      const idleImage=await evaluate(`(() => {
+        window.__evanProfileV16.player.draw('idle',0,0,1,true,{movementStyle:'legs',strength:0});
+        const sprite=document.querySelector('#sprite');
+        sprite.style.visibility='hidden';
+        return sprite.toDataURL();
+      })()`);
+      nativeControl=new BrowserWindow({...center,width,height,show:false,frame:false,focusable:false,
+        transparent:true,hasShadow:false,resizable:false,alwaysOnTop:true,skipTaskbar:true,
+        webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false}});
+      nativeControl.setIgnoreMouseEvents(true);
+      const html=`<img src="${idleImage}" style="position:absolute;top:48px;left:8px;width:${width-16}px;height:${height-48}px">`;
+      await nativeControl.loadURL('data:text/html;charset=utf-8,'+encodeURIComponent(html));
+      nativeControl.showInactive();
+      const spanX=Math.max(0,Math.min(180,area.width-width)),spanY=Math.max(0,Math.min(120,area.height-height));
       let began=performance.now(),previous=began;
       nativeTimer=setInterval(()=>{
         const now=performance.now();if(nativeRecording)nativeScheduleMs.push(now-previous);previous=now;
-        const t=(now-began)/1000,spanX=Math.max(0,Math.min(180,area.width-208)),spanY=Math.max(0,Math.min(120,area.height-256));
-        const x=Math.round(area.x+(area.width-208-spanX)/2+spanX*(.5+.5*Math.sin(t*.4)));
-        const y=Math.round(area.y+(area.height-256-spanY)/2+spanY*(.5+.5*Math.cos(t*.4)));
-        const stamp=performance.now();win.setPosition(x,y,false);const actual=win.getPosition();
+        const t=(now-began)/1000;
+        const x=Math.round(area.x+(area.width-width)/2+spanX*.5*Math.sin(t*.4));
+        const y=Math.round(area.y+(area.height-height)/2+spanY*.5*Math.cos(t*.4));
+        const stamp=performance.now();nativeControl.setPosition(x,y,false);const actual=nativeControl.getPosition();
         if(nativeRecording){nativeMs.push(performance.now()-stamp);nativePositions.push({at:now-began,x,y,actual});}
       },1000/60);
-    },async raw=>{nativeRecording=false;clearInterval(nativeTimer);nativeTimer=null;raw.nativeMs=nativeMs;raw.nativeScheduleMs=nativeScheduleMs;raw.nativePositions=nativePositions;});
+    },async raw=>{
+      nativeRecording=false;clearInterval(nativeTimer);nativeTimer=null;
+      nativeControl.destroy();nativeControl=null;
+      await evaluate("document.querySelector('#sprite').style.removeProperty('visibility')");
+      raw.nativeMs=nativeMs;raw.nativeScheduleMs=nativeScheduleMs;raw.nativePositions=nativePositions;
+    });
     fixture=new BrowserWindow({show:false,width:320,height:180,frame:false,skipTaskbar:true,
       webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false}});
+    fixture.setIgnoreMouseEvents(true);
     await fixture.loadURL('data:text/html,<body style="background:%23ddd">Evan owned performance fixture</body>');
     let scenario=0;const scenarioEvents=[];
     await phase('integrated','integrated',durations[2],async()=>{
-      motion.reset({x:win.getPosition()[0],y:win.getPosition()[1]});
+      if(petBounds){
+        movePetWindow(center.x,center.y);
+        publish(false);
+      } else {
+        win.setPosition(center.x,center.y,false);
+        const {x,y}=bounds();
+        motion.reset({x,y});
+      }
       let seed=0xe1a016;motion.random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;};
       change({paused:false,resting:false,roaming:false,manualWalking:false,observingMovement:false});action('idle');
       const advance=()=>{
-        const [x,y]=win.getPosition();
-        scenarioEvents.push({at:Date.now(),scenario,position:[x,y]});
-        if(scenario%4===1){fixture.setBounds({x:Math.round(x+192),y:Math.round(y+50),width:320,height:180});setProtectedRects([fixture.getBounds()]);}
+        const {x,y,width,height}=bounds();
+        scenarioEvents.push({at:Date.now(),scenario,position:[x,y],host:win.getBounds()});
+        if(scenario%4===1){fixture.setBounds({x:x+width-16,y:y+50,width:320,height:180});setProtectedRects([fixture.getBounds()]);}
         else if(scenario%4===2)setProtectedRects([area]);
         else setProtectedRects([]);
         action(['idle','wave','gong','walk','skullStaff','blink','idle'][scenario%7]);
-        setCursorPoint({x:x+104,y:y+152});
+        setCursorPoint({x:Math.round(x+width/2),y:Math.round(y+48+(height-48)/2)});
         scenario++;
       };
       advance();scenarioTimer=setInterval(advance,quick?700:4000);
     },async raw=>{clearInterval(scenarioTimer);scenarioTimer=null;change({paused:true});setProtectedRects([]);raw.events=scenarioEvents;});
     report.finished=new Date().toISOString();fs.writeFileSync(path.join(destination,'report.json'),JSON.stringify(report,null,2));
-    console.log('Evan performance profile passed:',destination);app.exit(0);
-  } catch(error) {console.error('Evan performance profile failed:',error.stack||error);app.exit(1);}
-  finally {clearInterval(nativeTimer);clearInterval(scenarioTimer);if(fixture&&!fixture.isDestroyed())fixture.destroy();}
+    exitCode=0;
+  } catch(error) {console.error('Evan performance profile failed:',error.stack||error);}
+  finally {
+    clearInterval(nativeTimer);clearInterval(scenarioTimer);
+    try {
+      if(!win.isDestroyed() && win.webContents.debugger.isAttached())win.webContents.debugger.detach();
+    } catch(error) {exitCode=1;console.error('Profile debugger cleanup failed',error.message);}
+    // Destroy the renderer and its probes, and let the host's closed handler stop cursor polling.
+    for(const view of [nativeControl,fixture,win]){
+      try {if(view&&!view.isDestroyed())view.destroy();}
+      catch(error) {exitCode=1;console.error('Profile window cleanup failed',error.message);}
+    }
+    if(exitCode===0)console.log('Evan performance profile passed:',destination);
+    app.exit(exitCode);
+  }
 };
 
 module.exports.statistics=statistics;
