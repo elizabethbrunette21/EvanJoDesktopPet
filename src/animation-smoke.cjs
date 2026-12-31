@@ -9,7 +9,7 @@ module.exports = async ({ win, captureDir }) => {
   const result = await win.webContents.executeJavaScript(`(async () => {
     const { SpritePlayer } = await import('./sprites.mjs');
     const { WHOLE_LEG_STEP_DISTANCE } = await import('./generated-leg-rig-v9.mjs');
-    const { drawWave, waveAt } = await import('./gesture-rig.mjs');
+    const { drawWaveArm, waveAt } = await import('./gesture-rig.mjs');
     const { grabAmountAt } = await import('./motion.mjs');
     const canvas = document.createElement('canvas'); canvas.style.width='192px'; document.body.appendChild(canvas);
     const player = new SpritePlayer(canvas); await player.load();
@@ -73,12 +73,26 @@ module.exports = async ({ win, captureDir }) => {
     const ink=layer.getContext('2d',{willReadFrequently:true});
     ink.setTransform(2,0,0,2,0,208);
     waveMotion.breaks=[];
+    waveMotion.sizeChanges=[];
     for(let frame=1;frame<96;frame++){
       const time=frame/60;
       ink.clearRect(0,-104,80,72);
-      drawWave(ink,time);
+      const pose=waveAt(time);
+      drawWaveArm(ink,pose);
       const a=ink.getImageData(0,0,160,144).data;
-      const {x,y,handX,handY,reveal}=waveAt(time);
+      const {x,y,handX,handY,reveal,angle}=pose;
+      // Test the exposed semicircle of the palm. At the inward turn the
+      // upper arm is right behind its base, so a full cross-section includes both.
+      if (reveal === 1) {
+        const alphaAt = (r,theta) => {
+          const col = Math.floor(2*(handX+r*Math.sin(theta)));
+          const row = Math.floor(208+2*(handY-r*Math.cos(theta)));
+          return a[(row*160+col)*4+3];
+        };
+        const rays = [angle-Math.PI/4, angle, angle+Math.PI/4];
+        if (rays.some(theta=>alphaAt(6.25,theta)<210 || alphaAt(8.1,theta)>32))
+          waveMotion.sizeChanges.push(frame);
+      }
       function joined(x1,y1,x2,y2){
         for(let i=0;i<=64;i++){
           const col=Math.round(2*(x1+(x2-x1)*i/64));
@@ -243,6 +257,7 @@ module.exports = async ({ win, captureDir }) => {
   assert.ok(result.blinkOutside<=16,`Blink must leave the lower silhouette stable: ${JSON.stringify(result.blinkOutsideExamples)}`);
   assert.equal(result.blinkReturn,0,'Blink must reopen to the original eyes');
   assert.ok(result.waveMotion.changes>300,'Palm should travel between the two wave extremes');
+  assert.deepEqual(result.waveMotion.sizeChanges,[],'Palm must stay small and keep its size throughout the wave');
   assert.deepEqual(result.waveMotion.breaks,[],'Hand must stay attached from shoulder to palm at 60 fps');
   assert.equal(result.waveMotion.start,0,'Wave should start in the original stance');
   assert.equal(result.waveMotion.end,0,'Wave should return to the original stance');

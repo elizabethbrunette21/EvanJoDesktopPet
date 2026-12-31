@@ -19,24 +19,45 @@ function cut(image, contour, pivotX, pivotY) {
 export function waveAt(elapsed) {
   const time = Math.min(elapsed, 1.6 - elapsed);
   const reveal = smoothstep(time / .09);
-  const reach = smoothstep((time - .09) / .19);
-  const lift = smoothstep((time - .095) / .285);
+  const reach = smoothstep((time - .09) / .245);
+  const lift = smoothstep((time - .09) / .31);
   const phase = Math.max(0, Math.min(1, (elapsed - .34) / .92));
   const swing = Math.cos(4 * Math.PI * phase) * (1 - .12 * smoothstep(phase));
-  const angle = 1.18 * (1 - lift) + lift * (.30 + .44 * swing);
-  const x = 29.5 + reach * (7.5 + 1.1 * swing * lift);
-  const y = -60 + reach * (5 - 5 * lift);
-  const length = smoothstep((time - .09) / .24) * 21;
+  const angle = 2.61 * (1 - lift) + lift * (.31 + .46 * swing);
+  // A short, rigid forearm unfolds from the tucked pose. Its dimensions
+  // stay fixed as it rotates, including during the lift and return.
+  const x = 28 + reach * (7 + .55 * swing * lift);
+  const y = -65 + reach * (6.5 + 1.6 * (1 - lift));
+  const length = 15;
   return { reveal, lift, angle, x, y, length,
     handX: x + Math.sin(angle) * length,
     handY: y - Math.cos(angle) * length };
 }
 
-// Only the tucked pose needs an occlusion transition. Composite its outline and
-// fill together, so the elbow never shows an internal stroke through the skin.
-let tucked;
 export function drawWave(ctx, elapsed) {
   const pose = waveAt(elapsed);
+  if (!pose.reveal) return;
+  ctx.save();
+  ctx.globalAlpha *= pose.reveal;
+  // The standing hand sits between a bead string and the lock of hair.
+  // Continue the dark lock behind the elbow while that hand is lifted.
+  ctx.fillStyle = '#2c1919';
+  ctx.beginPath();
+  ctx.moveTo(29.6,-72.1);
+  ctx.lineTo(37.3,-69);
+  ctx.lineTo(35.6,-50.1);
+  ctx.lineTo(29,-55);
+  ctx.quadraticCurveTo(28.4,-59,31,-65);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+  drawWaveArm(ctx, pose);
+}
+
+// Keep the arm independent of its backing so we can check the real silhouette.
+// Fade in the tucked pose as a unit to keep internal strokes hidden.
+let tucked;
+export function drawWaveArm(ctx, pose) {
   if (!pose.reveal) return;
   if (pose.reveal === 1) return drawArm(ctx, pose);
   if (!tucked) {
@@ -59,23 +80,24 @@ function drawArm(ctx, {angle, x, y, length}) {
   // Root stays fixed under the gold collar. Both segments share the same elbow.
   const arm = new Path2D();
   arm.moveTo(15,-77);
-  arm.quadraticCurveTo(24,-75,x+3,y-6.7);
-  arm.bezierCurveTo(x+9,y-3,x+7,y+7,x-1,y+7);
-  arm.quadraticCurveTo(23,y+7,18,-60);
+  arm.quadraticCurveTo(23,-75,x+3,y-5);
+  arm.bezierCurveTo(x+6.7,y-2,x+5.8,y+5.4,x-1,y+5.4);
+  arm.quadraticCurveTo(24,y+5,18,-61);
   arm.quadraticCurveTo(18,-68,12,-72);
   arm.closePath();
   const palm = new Path2D();
-  palm.moveTo(-6.4,0);
-  palm.bezierCurveTo(-6.6,-length*.4,-9.2,-length*.75,-9.2,-length);
-  palm.bezierCurveTo(-9.2,-length-12,9.2,-length-12,9.2,-length);
-  palm.bezierCurveTo(9.2,-length*.75,6.8,-length*.23,6.8,0);
-  palm.bezierCurveTo(6.8,8.8,-6.4,8.8,-6.4,0);
+  const radius = 5.7;
+  palm.moveTo(-4.85,0);
+  palm.bezierCurveTo(-4.9,-length*.45,-radius,-length*.65,-radius,-length);
+  palm.arc(0,-length,radius,Math.PI,2*Math.PI);
+  palm.bezierCurveTo(radius,-length*.65,4.9,-length*.45,4.85,0);
+  palm.arc(0,0,4.85,0,Math.PI);
   palm.closePath();
   const forearm = new Path2D();
   forearm.addPath(palm,new DOMMatrix().translate(x,y).rotate(angle * 180 / Math.PI));
   // Outline the union only. A dividing line here would visually sever the elbow.
   ctx.strokeStyle = '#160c0b';
-  ctx.lineWidth = 4;
+  ctx.lineWidth = 3;
   ctx.lineJoin = 'round';
   ctx.stroke(arm);
   ctx.stroke(forearm);
@@ -88,12 +110,12 @@ function drawArm(ctx, {angle, x, y, length}) {
   ctx.save();
   ctx.clip(arm);
   ctx.beginPath();
-  ctx.moveTo(31,-74);
+  ctx.moveTo(29,-74);
   ctx.quadraticCurveTo(22,-69,22,-56);
-  ctx.lineWidth = 6.2;
+  ctx.lineWidth = 5.5;
   ctx.stroke();
   ctx.strokeStyle = '#e3a944';
-  ctx.lineWidth = 3.1;
+  ctx.lineWidth = 2.7;
   ctx.stroke();
   ctx.restore();
   ctx.fill(forearm);

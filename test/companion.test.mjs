@@ -54,10 +54,10 @@ test('手臂完成两轮摆动，坐下与起身可逆，转身发片先遮挡�
   assert.equal(samples.at(-1).lift,0);
   for (const [i,pose] of samples.entries()) {
     const {x,y,handX,handY,lift,reveal} = pose;
+    assert.ok(Math.abs(Math.hypot(handX-x,handY-y)-15)<1e-9, '抬手和收回时前臂不能伸长');
     if (lift === 1) {
       assert.equal(reveal,1);
-      assert.ok(Math.abs(Math.hypot(handX-x,handY-y)-21)<1e-9);
-      assert.ok(handY<y && handX>30 && handX<54);
+      assert.ok(handY<y && handX>30 && handX<47);
     }
     if (i) assert.ok(Math.hypot(handX-samples[i-1].handX,handY-samples[i-1].handY)<2);
   }
