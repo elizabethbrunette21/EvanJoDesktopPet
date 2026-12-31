@@ -335,8 +335,9 @@ function finishDesktopDrag(drop) {
 }
 function cancelDesktopDrag() {
   if (!drag) return;
+  const { id } = drag;
   finishDesktopDrag();
-  win.webContents.send('pet:drag-cancelled');
+  win.webContents.send('pet:drag-cancelled', id);
 }
 function showPet() {
   settings.visible=true;
@@ -488,19 +489,25 @@ else {
     win.webContents.on('will-navigate', event => event.preventDefault());
     if (process.platform === 'darwin') { app.dock.hide(); win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); }
     for (const [channel, handler] of Object.entries({
-      'pet:drag-start': (_event, cursor) => {
-        if (drag || !responsive || !settings.visible || !validPosition(cursor)) return;
+      'pet:drag-start': (_event, cursor, id) => {
+        if (!Number.isSafeInteger(id) || id <= 0 || drag?.id === id) return;
+        if (drag || !responsive || !settings.visible || !validPosition(cursor)) {
+          win.webContents.send('pet:drag-cancelled', id);
+          return;
+        }
         stopWalking();
-        drag = { cursor, bounds: petBounds() };
+        drag = { id, cursor, bounds: petBounds() };
         refreshAvoidance(); publish(false);
       },
-      'pet:drag-move': (_event, cursor) => {
-        if (!drag || !validPosition(cursor)) return;
+      'pet:drag-move': (_event, cursor, id) => {
+        if (!drag || drag.id !== id || !validPosition(cursor)) return;
         if (!drag.moved && settings.manualWalking) change({ manualWalking: false });
         drag.moved = true;
         moveToCursor(cursor); publish(false);
       },
-      'pet:drag-end': (_event, drop) => finishDesktopDrag(drop),
+      'pet:drag-end': (_event, drop, id) => {
+        if (drag && drag.id === id) finishDesktopDrag(drop);
+      },
       'pet:passthrough': (_event, value) => {
         if (typeof value === 'boolean') { rendererPassthrough = value; applyMousePolicy(); }
       },

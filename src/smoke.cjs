@@ -352,14 +352,14 @@ module.exports = async ({ win, app, openSettings, preferencesFile, action, chang
       assert.ok(Math.abs(samples[i].motion.offsetY) <= .5);
     }
     await checkSize('Pet size after movement:', SIZE);
-    const mouseInput = async (type,x,y,buttons,anchor) => {
+    const mouseInput = async (type,x,y,buttons,anchor,pointerType='mouse') => {
       const rect = anchor ?? await mainRect();
       const point = { x:Math.round(rect.x+x), y:Math.round(rect.y+y) };
       // CDP dispatches to Chromium only. Keep the host hover probe in sync.
       const origin = win.getContentBounds();
       setCursorPoint({x:origin.x+point.x,y:origin.y+point.y});
       return win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {
-        type,...point,button:'left',buttons,clickCount:1
+        type,...point,button:'left',buttons,clickCount:1,pointerType
       });
     };
     const clickPet = async () => {
@@ -439,14 +439,14 @@ module.exports = async ({ win, app, openSettings, preferencesFile, action, chang
     const anchor = await mainRect();
     // The injected drag must not intercept the user's physical mouse. Check
     // the host's hit policy, then isolate native input while CDP owns the press.
-    const press = async rect => {
-      await mouseInput('mousePressed',130,180,1,rect);
+    const press = async (rect,pointerType) => {
+      await mouseInput('mousePressed',130,180,1,rect,pointerType);
       for (let i=0; i<20 && getPassthrough(); i++) await delay(10);
       assert.equal(getPassthrough(),false,'Press must hold the pet');
       win.setIgnoreMouseEvents(true);
     };
-    const release = async (x,y,rect) => {
-      await mouseInput('mouseReleased',x,y,0,rect);
+    const release = async (x,y,rect,pointerType) => {
+      await mouseInput('mouseReleased',x,y,0,rect,pointerType);
       win.setIgnoreMouseEvents(getPassthrough());
     };
     await press(anchor);
@@ -510,11 +510,49 @@ module.exports = async ({ win, app, openSettings, preferencesFile, action, chang
     await delay(100);
     await checkDrag(10,5);
     assert.equal((await snapshot()).response,null,'A cancelled grab must not trigger a click');
+    assert.equal(await bubbleVisible(),false,'Cancellation must dismiss the pickup line');
     const flick = await mainRect();
     await press(flick);
     await release(130+sx*12,180+sy*8,flick);
     await checkDrag(22,13);
     assert.equal((await snapshot()).response,null,'A flick without a move event must not greet');
+    // CDP mouse events share an ID with the desktop mouse. Use a separate pen
+    // pointer for the long hold so we can also move the mouse without a button.
+    const cycles = process.argv.includes('--stress-drag') ? 24 : 1;
+    for (let i=0; i<cycles; i++) {
+      const start = await mainRect();
+      await evaluate(`document.querySelector('#pet').addEventListener('pointerdown',
+        e => { window.heldPen = e.pointerId; }, {once:true})`);
+      await press(start,'pen');
+      await mouseInput('mouseMoved',130-sx*12,180-sy*8,1,start,'pen');
+      await checkDrag(10,5);
+      // Losing the button on this pointer must cancel, even without a pointerup.
+      await evaluate(`document.querySelector('#pet').dispatchEvent(new PointerEvent('pointermove',
+        {pointerId:window.heldPen,pointerType:'pen',buttons:0,screenX:-1000})); delete window.heldPen`);
+      await release(130,180,start,'pen');
+      await checkDrag(10,5);
+      assert.equal((await snapshot()).state,'idle','Missing button must end the drag at the last valid point');
+      const back = await mainRect();
+      await press(back,'pen');
+      await mouseInput('mouseMoved',130+sx*8,180+sy*5,1,back,'pen');
+      await checkDrag(18,10);
+      await mouseInput('mouseMoved',120,170,0,back);
+      for (let j=0;j<30 && (await snapshot()).grabAmount<1;j++) await delay(25);
+      assert.equal((await snapshot()).grabAmount,1,'Another pointer must not drop the pen grab');
+      assert.equal(await bubbleVisible(),true);
+      change({paused:true});
+      for (let j=0;j<20 && !(await snapshot()).paused;j++) await delay(15);
+      assert.equal((await snapshot()).paused,true);
+      await release(130+sx*12,180+sy*8,back,'pen');
+      await checkDrag(22,13);
+      const dropped = await snapshot();
+      assert.equal(dropped.renderState,'idle','Paused release must repaint the standing pose');
+      assert.equal(dropped.grabAmount,0);
+      assert.equal(dropped.response,null);
+      assert.equal(await bubbleVisible(),false);
+      change({paused:false});
+    }
+    console.log('Mixed pointer cancellation and paused release passed:',cycles);
     action('walk'); await delay(150);
     change({ paused: true }); await delay(100);
     const frozen = await evaluate("document.querySelector('#sprite').toDataURL()");

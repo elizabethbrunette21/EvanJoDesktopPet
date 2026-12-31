@@ -14,6 +14,7 @@ async function desktop(platform) {
   const filename = require.resolve('../src/main.cjs'), requireMain = createRequire(filename);
   const { promise, resolve, reject } = Promise.withResolvers();
   const moves = [], handlers = new Map();
+  const ipcRenderer = new EventEmitter(), renderer = {cancellations:0,deliverCancel: notify => notify()};
   let poll;
   const app = {
     getPath: () => 'mock-profile', setPath() {}, on() {}, requestSingleInstanceLock: () => true,
@@ -35,7 +36,10 @@ async function desktop(platform) {
         send: (key,value) => {
           if (key === 'pet:cursor') this.cursor = value;
           if (key === 'pet:settings') this.motion = value.motion;
-          if (key === 'pet:drag-cancelled') this.cancellations++;
+          if (key === 'pet:drag-cancelled') {
+            this.cancellations++;
+            renderer.deliverCancel(() => ipcRenderer.emit(key,{},value));
+          }
         }
       });
     }
@@ -60,10 +64,24 @@ async function desktop(platform) {
     }
   }, { filename });
   const api = await promise, sender = api.win.webContents, event = {sender,senderFrame:sender.mainFrame};
-  const send = (key,value) => ipcMain.emit(key,event,value);
+  const deliver = (key,...args) => ipcMain.emit(key,event,...args);
+  // Queue the actual preload messages so the test controls delivery in both directions.
+  const pending = [], world = {};
+  ipcRenderer.send = (...args) => pending.push(() => deliver(...args));
+  const contextBridge = {exposeInMainWorld: (key,value) => { world[key] = value; }};
+  const preload = require.resolve('../src/preload.cjs');
+  vm.runInNewContext(fs.readFileSync(preload,'utf8'), {
+    require: name => name === 'electron' ? {ipcRenderer,contextBridge} : requireMain(name)
+  }, {filename:preload});
+  const {dragStart,dragMove,dragEnd,onDragCancelled} = world.evan;
+  onDragCancelled(() => renderer.cancellations++);
+  const drag = {'pet:drag-start':dragStart,'pet:drag-move':dragMove,'pet:drag-end':dragEnd};
+  const queueDrag = (key,point) => { drag[key](point); return pending.shift(); };
+  const send = (key,value) => drag[key] ? queueDrag(key,value)?.() : deliver(key,value);
   send('pet:animation-available',true);
   api.motion.random = () => .25;
-  return { ...api, moves, send, step: walking => handlers.get('pet:step')(event,1/60,walking),
+  return { ...api, moves, send, queueDrag, renderer,
+    step: walking => handlers.get('pet:step')(event,1/60,walking),
     hover: point => { api.setCursorPoint(point); poll(); } };
 }
 
@@ -116,14 +134,16 @@ test('拖动中拔掉副屏只取消一次，迟到的移动和松手不能改�
   d.send('pet:drag-start',{x:1000,y:320});
   d.send('pet:drag-move',{x:1900,y:420});
   assert.equal(d.petBounds().x,1800);
+  const move = d.queueDrag('pet:drag-move',{x:1930,y:470});
+  const drop = d.queueDrag('pet:drag-end',{x:1980,y:510});
   d.unplug();
   assert.equal(d.win.cancellations,1);
   assert.equal(d.win.ignoring,true);
   const back = d.petBounds();
   assert.deepEqual({...back},{x:1392,y:300,width:208,height:256});
-  d.send('pet:drag-move',{x:1930,y:470});
+  move();
   assert.deepEqual(d.petBounds(),back);
-  d.send('pet:drag-end',{x:1980,y:510});
+  drop();
   assert.deepEqual(d.petBounds(),back);
   assert.deepEqual(d.moves,[right.workArea,primary]);
 });
@@ -149,6 +169,26 @@ test('跨到负坐标屏只调整一次原生窗，后续走动和显示通知�
   assert.equal(d.getMotionDiagnostics().nativeMoves,1);
 });
 
+test('点击暂停散步时工作区少了两像素，放开后沿用原目标和小数位置', async () => {
+  const d = await desktop();
+  d.movePetWindow(920,420);
+  d.action('walk');
+  for (let i=0; i<60; i++) d.step(true);
+  const target = {...d.motion.route[0]};
+  assert.equal(target.y,191);
+  const {x,y} = d.motion;
+  const press = {x:Math.round(x)+100,y:Math.round(y)+145};
+  d.send('pet:drag-start',press);
+  const smaller = {...primary,height:primary.height-2};
+  d.screen.getDisplayNearestPoint = () => ({workArea:smaller});
+  d.screen.emit('display-metrics-changed',{}, {workArea:smaller}, ['workArea']);
+  d.send('pet:drag-end',null);
+  assert.deepEqual([d.motion.x,d.motion.y],[x,y]);
+  assert.ok(d.step(true).speed>0);
+  assert.deepEqual(d.motion.route[0],target);
+  assert.deepEqual(d.moves,[smaller]);
+});
+
 test('同屏移动和避让只看角色位置，透明工作区与阅读窗口重叠不会触发避让', async () => {
   const d = await desktop();
   d.movePetWindow(320,200);
@@ -166,6 +206,41 @@ test('同屏移动和避让只看角色位置，透明工作区与阅读窗口�
   d.setProtectedRects([primary]);
   assert.equal(d.win.opacity,0);
   assert.deepEqual(d.moves,[]);
+});
+
+test('上次拖动的取消、移动和松手迟到时，新拖动仍能正常移动和放下', async () => {
+  const d = await desktop();
+  d.movePetWindow(300,200);
+  d.send('pet:drag-start',{x:400,y:320});
+  d.send('pet:drag-move',{x:420,y:340});
+  const moveA = d.queueDrag('pet:drag-move',{x:-700,y:120});
+  let cancelA;
+  d.renderer.deliverCancel = notify => { cancelA = notify; };
+  d.win.emit('blur');
+  const endA = d.queueDrag('pet:drag-end',{x:-650,y:150});
+  const held = d.petBounds();
+  d.send('pet:drag-start',{x:420,y:340});
+  cancelA();
+  assert.equal(d.renderer.cancellations,0);
+  moveA();
+  assert.deepEqual(d.petBounds(),held);
+  endA();
+  assert.equal(d.win.ignoring,false);
+  d.send('pet:drag-move',{x:440,y:360});
+  assert.deepEqual([d.petBounds().x,d.petBounds().y],[340,240]);
+  d.send('pet:drag-end',{x:450,y:370});
+  assert.deepEqual([d.petBounds().x,d.petBounds().y],[350,250]);
+  assert.equal(d.win.ignoring,true);
+  assert.deepEqual(d.moves,[]);
+});
+
+test('当前拖动的取消通知重复送达也只回调一次', async () => {
+  const d = await desktop();
+  d.renderer.deliverCancel = notify => { notify(); notify(); };
+  d.send('pet:drag-start',{x:400,y:320});
+  d.win.emit('blur');
+  assert.equal(d.win.cancellations,1);
+  assert.equal(d.renderer.cancellations,1);
 });
 
 test('跨屏拖动保持抓取点，松手补上最后一次移动事件之后的位移', async () => {
@@ -209,6 +284,7 @@ test('按下和移动排队时仍用各自的事件坐标，忽略不合法的�
   d.movePetWindow(553,320);
   d.hover({x:695,y:508});
   d.send('pet:drag-start',{x:NaN,y:500});
+  assert.equal(d.renderer.cancellations,1);
   d.send('pet:drag-move',{x:695,y:508});
   assert.equal(d.petBounds().x,553);
   d.send('pet:drag-start',{x:683,y:500});
@@ -252,12 +328,14 @@ for (const event of ['blur','unresponsive']) {
     assert.equal(d.getAutoHidden(),false);
     assert.equal(d.win.ignoring,false);
     d.hover({x:-600,y:90});
+    const move = d.queueDrag('pet:drag-move',{x:-600,y:90});
+    const drop = d.queueDrag('pet:drag-end',{x:-600,y:90});
     d.win.emit(event);
     assert.equal(d.getAutoHidden(),true);
     assert.equal(d.win.opacity,0);
     assert.equal(d.win.ignoring,true);
-    d.send('pet:drag-move',{x:-600,y:90});
-    d.send('pet:drag-end',{x:-600,y:90});
+    move();
+    drop();
     assert.deepEqual(d.petBounds(),held);
     assert.deepEqual(d.moves,[]);
     assert.equal(d.win.cancellations,1);

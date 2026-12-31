@@ -170,7 +170,7 @@ pet.addEventListener('pointerdown', event => {
 function updateDrag(event) {
   if (!moved && Math.hypot(event.screenX - pointer.x, event.screenY - pointer.y) > 4) {
     moved = true;
-    if (!settings.resting) {
+    if (!settings.resting && !settings.paused) {
       grab = { from: grabAmountAt(grab, clock), start: clock, held: true };
       behavior.play('dragged');
       dragReply('pickup');
@@ -190,6 +190,14 @@ pet.addEventListener('pointermove', event => {
   if (!(event.buttons & 1)) return finishDrag();
   updateDrag(event);
 });
+// A paused renderer has no next frame to finish a drop or clear its bubble.
+function settleGrab() {
+  dragLineUntil = 0;
+  grab = null;
+  dragImpulse = 0;
+  legStrength = 0;
+  if (loaded) draw(true);
+}
 function finishDrag(release, notify = true) {
   const cancelled = !release;
   if (!pointer) return;
@@ -199,12 +207,13 @@ function finishDrag(release, notify = true) {
   if (cancelled && pet.hasPointerCapture(id)) pet.releasePointerCapture(id);
   if (notify) window.evan.dragEnd(moved && release ? desktopPoint(release) : null);
   if (moved && grab?.held) {
-    grab = { from: grabAmountAt(grab, clock), start: clock, held: false };
+    dragLineUntil = 0;
     if (!settings.resting) {
       behavior.play('idle');
       if (!cancelled) dragReply('drop');
     }
-    if (loaded && reduced.matches) draw(true);
+    if (settings.paused || reduced.matches) settleGrab();
+    else grab = { from: grabAmountAt(grab, clock), start: clock, held: false };
   }
   if (cancelled) moved = true;
   updatePassthrough(); syncLoop();
@@ -257,6 +266,7 @@ window.evan.onSettings(value => {
     }
   }
   if (value.resting !== wasResting) behavior.setRest(value.resting);
+  if (value.paused && grab && !grab.held) settleGrab();
   if (loaded && (sizeChanged || !value.bubbles)) {
     if (!value.bubbles) bubble.hidden = true;
     if (sizeChanged) draw(reduced.matches);

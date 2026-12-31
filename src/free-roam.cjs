@@ -94,6 +94,18 @@ function segmentClear(a,b,obstacles) {
   });
 }
 
+// A dock resize or an unrelated window moving needn't restart a walk.
+// Revalidate every remaining leg, including bends beyond the next waypoint.
+function routeClear(start, route, g) {
+  if (!route.length || !g.regions.length || outside(start,g.bounds)) return false;
+  let from = start;
+  for (const to of route) {
+    if (outside(to,g.bounds) || !segmentClear(from,to,g.obstacles)) return false;
+    from = to;
+  }
+  return true;
+}
+
 // While leaving a covering window, avoid crossing another window when a clear exit exists.
 // Keep the previous exit for near ties so small dialog resizes do not reverse the walk.
 function exitTarget(start, g, previous) {
@@ -166,8 +178,13 @@ class FreeRoamMotion {
   step(delta,walking,area,protectedRects=[]) {
     const key=geometryKey(area,protectedRects);
     if(key!==this.geometryKey) {
-      this.lastExit = this.escaping ? this.route[0] : null;
-      this.g=geometry(area,protectedRects,this.size);this.geometryKey=key;this.route=[];this.escaping=false;this.stop();
+      this.g=geometry(area,protectedRects,this.size);
+      this.geometryKey=key;
+      // An escape is tied to the covering window and must always be reassessed.
+      if (this.escaping || !routeClear(this,this.route,this.g)) {
+        this.lastExit = this.escaping ? this.route[0] : null;
+        this.route=[];this.escaping=false;this.stop();
+      }
     }
     const g=this.g;
     const point={x:this.x,y:this.y};

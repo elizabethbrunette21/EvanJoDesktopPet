@@ -140,6 +140,40 @@ test('相同窗口几何重复、重排序和元数据变化不重置路线或�
   assert.deepEqual(m.snapshot(),clone.snapshot());
 });
 
+test('工作区缩小两像素不打断安全路线，行走保速，回应后仍走向原目标',()=>{
+  const area={x:0,y:0,width:1500,height:1100},smaller={...area,height:1098};
+  for(const greeting of [true,false]) {
+    const m=new FreeRoamMotion({x:100,y:400},1,()=>.75);
+    for(let i=0;i<60;i++)m.step(1/60,true,area);
+    const target={...m.route[0]};
+    assert.ok(m.velocity>0 && !isBlocked(target,smaller));
+    if(greeting)m.stop();
+    const before=m.snapshot();
+    assert.deepEqual(m.step(0,false,smaller),before);
+    assert.ok(m.step(1/60,true,smaller).speed>0);
+    assert.deepEqual(m.route,[target]);
+  }
+});
+
+test('首段仍安全时，后续目标越界或路径中段被挡也必须放弃旧路线',()=>{
+  const area={x:0,y:0,width:1500,height:1100},smaller={...area,height:1098};
+  const window={x:600,y:420,width:250,height:250},barrier={x:815,y:820,width:100,height:100};
+  for(const obstructed of [false,true]) {
+    const values=[.3,.95,obstructed ? .99 : .999];
+    let i=0;
+    const m=new FreeRoamMotion({x:100,y:400},1,()=>values[i++%values.length]);
+    m.step(1/60,true,area,[window]);
+    const [corner,target]=m.route,rects=obstructed?[window,barrier]:[window];
+    assert.equal(isBlocked(corner,smaller,rects),false);
+    assert.equal(isBlocked(target,smaller,rects),!obstructed);
+    const middle={x:(corner.x+target.x)/2,y:(corner.y+target.y)/2};
+    assert.equal(isBlocked(middle,smaller,rects),obstructed);
+    const stopped=m.step(0,false,smaller,rects);
+    assert.equal(stopped.speed,0);
+    assert.deepEqual(m.route,[]);
+  }
+});
+
 test('保护窗口真实改变时从当前位置重算，窗口离开立即丢弃旧让路路线',()=>{
   const area={x:0,y:0,width:1600,height:1100};
   const first={x:300,y:200,width:700,height:500};
