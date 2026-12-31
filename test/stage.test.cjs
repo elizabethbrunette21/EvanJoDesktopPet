@@ -10,7 +10,7 @@ const primary = { x: 0, y: 30, width: 1600, height: 900 };
 const left = { x: -1440, y: -220, width: 1440, height: 1000 };
 
 // Run the real IPC handlers and cursor poll with no desktop, disk profile or wall clock.
-async function desktop() {
+async function desktop(platform) {
   const filename = require.resolve('../src/main.cjs'), requireMain = createRequire(filename);
   const { promise, resolve, reject } = Promise.withResolvers();
   const moves = [], handlers = new Map();
@@ -49,7 +49,7 @@ async function desktop() {
     getContentBounds() { return { ...this.frame, x: this.frame.x < 0 ? this.frame.x + 1 : this.frame.x }; }
   }
   vm.runInNewContext(fs.readFileSync(filename, 'utf8'), {
-    __dirname: path.dirname(filename), console, process: { argv: ['electron','.','--smoke-test'] },
+    __dirname: path.dirname(filename), console, process: { platform, argv: ['electron','.','--smoke-test'] },
     setTimeout: callback => { poll = callback; },
     require(name) {
       if (name === 'electron') return {app,screen,ipcMain,BrowserWindow};
@@ -66,6 +66,67 @@ async function desktop() {
   return { ...api, moves, send, step: walking => handlers.get('pet:step')(event,1/60,walking),
     hover: point => { api.setCursorPoint(point); poll(); } };
 }
+
+async function mixedDesktop() {
+  const d = await desktop('win32'), {screen} = d;
+  // The seam is at 1600 DIP / 2000 physical pixels. The second screen starts 300 px higher.
+  const secondary = scaleFactor => {
+    const bounds = {x:1600,y:-300/scaleFactor,width:1800/scaleFactor,height:1200/scaleFactor};
+    return {bounds,workArea:{...bounds,height:bounds.height-40},scaleFactor};
+  };
+  const displays = [{bounds:{x:0,y:0,width:1600,height:960},workArea:primary,scaleFactor:1.25},secondary(1.5)];
+  screen.getAllDisplays = () => displays;
+  screen.getPrimaryDisplay = () => displays[0];
+  screen.getDisplayNearestPoint = ({x}) => x >= 1600 && displays[1] ? displays[1] : displays[0];
+  screen.dipToScreenRect = (_,r) => r.x === 1600 ? {x:2000,y:-300,width:1800,height:1200} :
+    {x:0,y:0,width:2000,height:1200};
+  screen.screenToDipRect = (_,{x,y,width,height}) => {
+    const scale = displays[x >= 2000 ? 1 : 0].scaleFactor;
+    return {x:x>=2000 ? 1600+(x-2000)/scale : x/scale,y:y/scale,width:width/scale,height:height/scale};
+  };
+  return {...d,displays,secondary,unplug: () => screen.emit('display-removed',{},displays.pop())};
+}
+
+test('错位双屏缩放后重算物理保护区，拔屏时清除旧区域并把整只角色移回主屏', async () => {
+  const d = await mixedDesktop(), original = d.displays[1];
+  d.movePetWindow(1940,-130);
+  // Right edge maps to 1900 DIP at 150%, then 1960 at 125%. Its left edge is
+  // close enough to block the primary's rightmost position if not removed.
+  d.setPhysicalRects([{x:2006,y:0,width:444,height:150}]);
+  assert.equal(d.getYielding(),false);
+  const resized = d.secondary(1.25);
+  d.displays[1] = resized;
+  for (let i=0;i<2;i++) d.screen.emit('display-metrics-changed',{},resized,['scaleFactor','bounds','workArea']);
+  assert.equal(d.getYielding(),true);
+  assert.deepEqual([d.win.motion.localX,d.win.motion.localY],[340,110]);
+  d.unplug();
+  assert.equal(d.getYielding(),false);
+  assert.deepEqual(d.win.frame,primary);
+  assert.deepEqual({...d.petBounds()},{x:1392,y:30,width:208,height:256});
+  assert.deepEqual([d.win.motion.localX,d.win.motion.localY],[1392,0]);
+  d.setProtectedRects([primary]);
+  d.screen.emit('display-metrics-changed');
+  assert.equal(d.getAutoHidden(),true);
+  assert.deepEqual(d.moves,[original.workArea,resized.workArea,primary]);
+});
+
+test('拖动中拔掉副屏只取消一次，迟到的移动和松手不能改变回到主屏的位置', async () => {
+  const d = await mixedDesktop(), right = d.displays[1];
+  d.movePetWindow(900,200);
+  d.send('pet:drag-start',{x:1000,y:320});
+  d.send('pet:drag-move',{x:1900,y:420});
+  assert.equal(d.petBounds().x,1800);
+  d.unplug();
+  assert.equal(d.win.cancellations,1);
+  assert.equal(d.win.ignoring,true);
+  const back = d.petBounds();
+  assert.deepEqual({...back},{x:1392,y:300,width:208,height:256});
+  d.send('pet:drag-move',{x:1930,y:470});
+  assert.deepEqual(d.petBounds(),back);
+  d.send('pet:drag-end',{x:1980,y:510});
+  assert.deepEqual(d.petBounds(),back);
+  assert.deepEqual(d.moves,[right.workArea,primary]);
+});
 
 test('跨到负坐标屏只调整一次原生窗，后续走动和显示通知沿用实际内容原点', async () => {
   const d = await desktop();

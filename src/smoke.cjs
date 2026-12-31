@@ -369,8 +369,11 @@ module.exports = async ({ win, app, openSettings, preferencesFile, action, chang
     };
     const bubbleVisible = () => evaluate("!document.querySelector('#bubble').hidden");
     const waitResponse = async phase => {
-      for (let i=0; i<100 && (await snapshot()).response !== phase; i++) await delay(40);
-      const result = await snapshot();
+      let result = await snapshot();
+      for (let i=0; i<100 && result.response !== phase; i++) {
+        await delay(40);
+        result = await snapshot();
+      }
       assert.equal(result.response, phase, JSON.stringify(result));
       return result;
     };
@@ -394,12 +397,23 @@ module.exports = async ({ win, app, openSettings, preferencesFile, action, chang
     for (let i=0; i<60 && settings.manualWalking; i++) await delay(75);
     assert.equal(settings.manualWalking,false,'A resumed walk must end by its motion clock');
     for (const name of ['gong', 'skullStaff']) {
-      action(name); await delay(350);
-      const start = (await snapshot()).elapsed;
-      await clickPet(); await waitResponse('greet');
+      await waitForAction(name); await delay(350);
+      const start = await snapshot();
+      assert.equal(start.state, name);
+      await clickPet();
+      const greeting = await waitResponse('greet');
+      const {resumeElapsed, duration} = greeting;
+      assert.ok(Number.isFinite(resumeElapsed) && resumeElapsed >= start.elapsed,
+        `${name} progress before click was ${start.elapsed}, saved ${resumeElapsed}`);
+      assert.ok(Number.isFinite(duration) && duration > 0, `Invalid ${greeting.state} duration ${duration}`);
       assert.equal(await bubbleVisible(), true);
       const back = await waitResponse(null);
-      assert.equal(back.state, name); assert.ok(back.elapsed >= start && back.elapsed < start + .55);
+      assert.equal(back.state, name);
+      // Count only animation time after the greeting, even if IPC polling was delayed.
+      const expected = resumeElapsed + (back.clock - greeting.clock) + greeting.elapsed - duration;
+      assert.ok(Math.abs(back.elapsed - expected) <= 1e-6,
+        `${name} resumed at ${back.elapsed}, expected ${expected} (saved ${resumeElapsed}, ` +
+        `${greeting.state} ${greeting.elapsed}/${duration}, clock ${greeting.clock} to ${back.clock})`);
     }
     for (const persistent of [false, true]) {
       if (persistent) change({ resting: true });

@@ -22,30 +22,32 @@ export function waveAt(elapsed) {
   const lift = smoothstep((time - .025) / .375);
   const phase = Math.max(0, Math.min(1, (elapsed - .34) / .92));
   const swing = Math.cos(4 * Math.PI * phase) * (1 - .12 * smoothstep(phase));
-  const angle = 2.56 * (1 - lift) + lift * (.31 + .46 * swing);
+  const angle = 2.66 * (1 - lift) + lift * (.31 + .46 * swing);
   const x = 21.45 + reach * (14.65 + .55 * swing * lift);
   const y = -73.8 + reach * (15.3 + 3.4 * (1 - lift));
   const length = 15;
-  return { open: smoothstep(time / .175), reach, lift, angle, x, y, length,
+  return { open: smoothstep((time - .025) / .17), reach, lift, angle, x, y, length,
     handX: x + Math.sin(angle) * length,
     handY: y - Math.cos(angle) * length };
 }
 
 export function drawWave(ctx, elapsed) {
   const pose = waveAt(elapsed);
-  if (!pose.reach) return;
+  if (!pose.open) return;
   ctx.save();
-  // Leave the inner lock and its pendant in front of the shoulder. Narrow the
-  // exposed area into the original wrist as the hand slips behind the hair.
+  // Close inside the skin of the painted wrist. A straight wipe across the
+  // whole gap cuts through the bead and both ink contours on the last frames.
   if (pose.open < 1) {
     ctx.beginPath();
-    ctx.rect(30,-85,32 * pose.open,46);
+    ctx.arc(33,-61,37 * pose.open,0,2*Math.PI);
     ctx.clip();
   }
+  // Keep the white and gold beads in front, including their dark outlines.
   ctx.beginPath();
   ctx.moveTo(30,-85);
   ctx.lineTo(30,-70);
-  ctx.bezierCurveTo(31.1,-69,31.4,-65.6,30,-64);
+  ctx.bezierCurveTo(32,-69.4,32,-65.6,30,-64);
+  ctx.quadraticCurveTo(31.7,-61.5,30,-59);
   ctx.lineTo(30,-39);
   ctx.lineTo(62,-39);
   ctx.lineTo(62,-85);
@@ -64,18 +66,19 @@ export function drawWave(ctx, elapsed) {
   ctx.restore();
 }
 
-export function drawWaveArm(ctx, { angle, x, y, length, reach }) {
+export function drawWaveArm(ctx, { angle, x, y, length, reach, open }) {
   ctx.save();
   // Root stays fixed under the gold collar. Both segments share the same elbow.
   const arm = new Path2D();
   // At rest the outside edge follows the small patch of skin in the base art.
   // Round the bend as the elbow comes forward to meet the rigid forearm.
   const bend = Math.sin(Math.PI * reach);
+  const settle = 1 - open;
   arm.moveTo(15,-77);
   arm.quadraticCurveTo(26,-74,37.15 + .35*reach - 1.7*bend,-68.7 + 4*reach + 1.8*bend);
   arm.bezierCurveTo(37 + 8*reach,-63,35 + 7*reach,-56 + 3*reach,
-    35.5 + .5*reach - 2*bend,-51.6 - 1.7*reach - 2.4*bend);
-  arm.bezierCurveTo(31,-52.5 - 1.9*reach - 2*bend,27,-58,18,-61);
+    35.5 + .5*reach - 2*bend,-51.6 - 1.7*reach - 2.4*bend + settle);
+  arm.bezierCurveTo(31,-52.5 - 1.9*reach - 2*bend + settle,27,-58,18,-61);
   arm.quadraticCurveTo(18,-68,12,-72);
   arm.closePath();
   const palm = new Path2D();

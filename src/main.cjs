@@ -119,12 +119,16 @@ let cursorOverPet = false, responsive = true;
 let win, tray, drag, stateFile, preferencesFile, motion, probeProcess;
 let passthrough = false, rendererPassthrough = true, autoHidden = !smoke, probeKnown = smoke, yielding = false;
 let rendererCanAnimate = false;
-let protectedRects = [], physicalRects = [];
+let protectedRects = [], physicalRects = null;
 function foregroundBounds(rects) {
   if (process.platform !== 'win32') return rects;
   const displays = screen.getAllDisplays();
   return rects.flatMap(rect => splitScreenRect(rect, displays,
     bounds => screen.dipToScreenRect(null, bounds), part => screen.screenToDipRect(null, part)));
+}
+function usePhysicalRects(rects) {
+  physicalRects = rects;
+  useProtectedRects(foregroundBounds(rects));
 }
 let needsInitialPlacement = !smoke;
 const motionDiagnostics={};
@@ -165,8 +169,8 @@ function startForegroundProbe() {
           sample.rects.some(r=>!r||!['x','y','width','height'].every(k=>Number.isFinite(r[k]))||r.width<=0||r.height<=0)) throw Error('Invalid window geometry');
         if(sample.pid===0){unavailable();continue;}
         // Include visible content windows and floating dialogs, without reading their content.
-        physicalRects = sample.rects.filter(r => r.width >= 80 && r.height >= 60);
-        useProtectedRects(foregroundBounds(physicalRects));ready(true);
+        usePhysicalRects(sample.rects.filter(r => r.width >= 80 && r.height >= 60));
+        ready(true);
       } catch {unavailable();}
     }
   });
@@ -361,27 +365,35 @@ function loginStatus() {
     return { available: false, login: false };
   try {
     const state = app.getLoginItemSettings();
-    return { available: true, login: state.openAtLogin, pending: state.status === 'requires-approval' };
+    if (typeof state.openAtLogin !== 'boolean') throw new Error('Invalid login status');
+    const blocked = process.platform === 'win32' && state.openAtLogin && state.executableWillLaunchAtLogin === false;
+    const pending = state.status === 'requires-approval' || blocked;
+    return { available: true, login: state.openAtLogin && !pending, pending };
   } catch {
-    return { available: false, login: false };
+    return { available: false, login: false, unreadable: true };
   }
 }
 
-function options() {
+function options(login = loginStatus()) {
   const { scale, frequency, roaming, bubbles } = settings;
-  return { scale, frequency, roaming, bubbles, ...loginStatus() };
+  return { scale, frequency, roaming, bubbles, ...login };
 }
 
 function updateOption(event, key, value) {
   if (!panelRequest(event)) return null;
   let error = '';
-  if (key === 'login' && typeof value === 'boolean' && loginStatus().available) {
+  if (key === 'login' && typeof value === 'boolean') {
+    const before = loginStatus();
+    if (!before.available) return { ...options(before), error: '无法修改登录项，请检查系统设置。' };
     try {
       app.setLoginItemSettings({ openAtLogin: value });
-      const current = loginStatus();
-      if (current.pending) error = '请在系统设置的登录项中允许 Evan。';
-      else if (current.login !== value) error = '请在系统的启动项中检查 Evan。';
     } catch { error = '无法更新登录项，请检查系统设置。'; }
+    // The message and the switch must describe the very same system read.
+    const current = loginStatus();
+    if (!current.available) error = '无法确认登录项状态，请检查系统设置。';
+    else if (!error && current.pending) error = '请在系统设置中允许 Evan 登录时打开。';
+    else if (!error && current.login !== value) error = '请在系统的启动项中检查 Evan。';
+    return { ...options(current), error };
   } else if (['scale','frequency','roaming','bubbles'].includes(key) && validOption(key, value)) {
     if (drag && key === 'scale') error = '请先放下食祚君。';
     else if (!change({ [key]: value })) error = '这次已生效，但未能保存到本机。';
@@ -514,11 +526,17 @@ else {
     function refreshDisplays() {
       if (win.isDestroyed()) return;
       // The foreground process can stay unchanged while its logical bounds move.
-      if (probeKnown && !smoke) protectedRects = foregroundBounds(physicalRects);
+      if (probeKnown && physicalRects) protectedRects = foregroundBounds(physicalRects);
       repositionPet();
     }
     screen.on('display-added', refreshDisplays);
-    screen.on('display-removed', refreshDisplays);
+    screen.on('display-removed', () => {
+      if (win.isDestroyed()) return;
+      // The pointer's old desktop coordinates are no longer meaningful. Clamp
+      // first so ending the grab saves a position on a remaining display.
+      refreshDisplays();
+      cancelDesktopDrag();
+    });
     screen.on('display-metrics-changed', refreshDisplays);
     win.on('unresponsive', () => {
       responsive = false;
@@ -572,7 +590,7 @@ else {
       const ready=await Promise.race([startForegroundProbe(),new Promise(resolve=>setTimeout(()=>resolve(false),8000))]);
       stopForegroundProbe();
       if(!ready) throw Error('Foreground geometry probe did not produce a valid sample');
-      useProtectedRects([]);console.log('Native foreground geometry probe passed:',process.platform);
+      usePhysicalRects([]);console.log('Native foreground geometry probe passed:',process.platform);
     }
     win.showInactive();
     publish(false);
@@ -585,7 +603,8 @@ else {
       await runSmoke({ win, app, openSettings, preferencesFile, action, change, settings, hidePet, showPet, motion, screen, setReducedMotion, movePetWindow, petBounds, publish,
         getMotionDiagnostics,resetMotionDiagnostics,
         setCursorPoint: point => { readCursor = () => point; },
-        getPassthrough: () => passthrough, setProtectedRects: rects => {
+        getPassthrough: () => passthrough, setPhysicalRects: usePhysicalRects, setProtectedRects: rects => {
+          physicalRects = null;
           useProtectedRects(rects);
         }, getAutoHidden: () => autoHidden, getYielding: () => yielding });
       return;

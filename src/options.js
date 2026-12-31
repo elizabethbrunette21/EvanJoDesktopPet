@@ -12,7 +12,8 @@ function show(value) {
     input.checked = input.type === 'radio' ? String(actual) === input.value : actual;
     if (input.name === 'login') input.disabled = !value.available;
   }
-  document.querySelector('#login-hint').textContent = value.pending ? '请在系统设置中允许 Evan 登录时打开' :
+  document.querySelector('#login-hint').textContent = value.unreadable ? '无法读取登录项，请检查系统设置' :
+    value.pending ? '请在系统设置中允许 Evan 登录时打开' :
     value.available ? '登录电脑时自动打开食祚君' : '请在安装后的应用中设置';
   document.querySelector('#portrait').width = Math.round(111 * value.scale);
   document.querySelector('#caption').textContent = captions[value.frequency];

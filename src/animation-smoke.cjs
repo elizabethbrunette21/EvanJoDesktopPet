@@ -115,6 +115,22 @@ module.exports = async ({ win, captureDir }) => {
     // By the last three frames only the original gap between the locks remains.
     waveMotion.tuck=changesOutside(pose('idle',0,1.55),pose('wave',1.55,1.55),
       (x,y)=>x>=80||x<54||y<160||y>208);
+    // A vertical clipping edge used to cross the painted wrist even when the
+    // palm was already hidden. Test both facings and both ends of the gesture.
+    waveMotion.wristEdges=[];
+    for (const direction of [-1,1]) {
+      for (const time of [.016, .04, .05, 1.55, 1.56, 1.584]) {
+        player.draw('idle',0,time,direction,false,travel);
+        const resting=image();
+        player.draw('wave',time,time,direction,false,travel);
+        const changed=changesOutside(resting,image(),(x,y)=>{
+          const dx=(x-120)*direction;
+          return dx<20 || dx>55 || y<161 || y>210 ||
+            (time>=.025 && time<=1.575 && dx>=29 && dx<=37 && y>=185 && y<=193);
+        });
+        if (changed) waveMotion.wristEdges.push({direction,time,changed});
+      }
+    }
     const movingCloth=flow=>{
       player.draw('walk',0,0,1,false,{...travel,flow});return image();
     };
@@ -271,6 +287,7 @@ module.exports = async ({ win, captureDir }) => {
   assert.deepEqual(result.waveMotion.breaks,[],'Hand must stay attached from shoulder to palm at 60 fps');
   assert.deepEqual(result.waveMotion.strandChanges,[],'The inner strand must stay in front of the waving arm');
   assert.equal(result.waveMotion.tuck,0,'A second palm must not linger outside the hair before idle');
+  assert.deepEqual(result.waveMotion.wristEdges,[],'The resting wrist outline must stay still as the palm tucks away');
   assert.equal(result.waveMotion.start,0,'Wave should start in the original stance');
   assert.equal(result.waveMotion.end,0,'Wave should return to the original stance');
   assert.equal(result.waveMotion.head,0,'A wave must keep the original face still');

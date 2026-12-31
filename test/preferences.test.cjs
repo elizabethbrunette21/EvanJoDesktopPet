@@ -133,6 +133,27 @@ test('安装后的登录开关仅接受设置主页面指令，检查系统回�
     pending = true;
     assert.match(set(event, 'login', true).error, /允许/);
     pending = false;
+    const read = app.getLoginItemSettings;
+    for (const value of [false, true]) {
+      let reads = 0;
+      app.getLoginItemSettings = () => {
+        if (++reads !== 2) return read();
+        if (value) return {};
+        throw new Error('temporarily unavailable');
+      };
+      const result = set(event, 'login', value);
+      assert.equal(reads, 2);
+      assert.equal(result.available, false);
+      assert.equal(result.unreadable, true);
+      assert.match(result.error, /无法确认/);
+    }
+    if (platform === 'win32') {
+      app.getLoginItemSettings = () => ({openAtLogin:true, executableWillLaunchAtLogin:false});
+      const disabled = set(event, 'login', true);
+      assert.equal(disabled.login, false);
+      assert.match(disabled.error, /允许/);
+    }
+    app.getLoginItemSettings = read;
     app.setLoginItemSettings = () => { throw new Error('denied'); };
     assert.match(set(event, 'login', false).error, /无法更新/);
     app.getLoginItemSettings = () => { throw new Error('unavailable'); };

@@ -98,9 +98,10 @@ Assert-NoInstallation
 Invoke-EvanSetup $setup "/S /currentuser /D=$installDir"
 Assert-Installation $version
 Assert-Payload $installDir
+Invoke-EvanSmoke $installDir '1'
 Invoke-EvanSetup $uninstaller '/S /currentuser'
 Assert-NoInstallation
-Write-Host 'Fresh installation and removal of files, registry entries and shortcuts passed'
+Write-Host 'Fresh installation, isolated launch and removal of files, registry entries and shortcuts passed'
 
 $portable = "$work\portable"
 Expand-Archive -LiteralPath "$dist\Evan-$version-win.zip" -DestinationPath $portable

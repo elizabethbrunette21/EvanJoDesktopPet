@@ -15,7 +15,8 @@ if (-not $Dist) { $Dist = Join-Path $root $package.build.directories.output }
 $Dist = (Resolve-Path -LiteralPath $Dist).ProviderPath
 $name = $package.build.productName
 $version = $package.version
-$exe = Join-Path $Dist "win-unpacked\$name.exe"
+$unpacked = Join-Path $Dist 'win-unpacked'
+$exe = Join-Path $unpacked "$name.exe"
 $setup = Join-Path $Dist "$name Setup $version.exe"
 $zip = Join-Path $Dist "$name-$version-win.zip"
 
@@ -39,19 +40,24 @@ foreach ($file in @($exe, $setup)) {
     Write-Host "Verified signature and timestamp for $file"
 }
 
-# Require one unambiguous root executable and compare bytes without extracting any ZIP paths.
+# Check both the launcher and the application code before extracting any ZIP paths.
 $archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
 try {
-    $entries = @($archive.Entries | Where-Object { $_.FullName -ieq "$name.exe" })
-    if ($entries.Count -ne 1 -or $entries[0].FullName -cne "$name.exe") {
-        throw "Expected exactly one $name.exe at the root of $zip."
+    foreach ($part in "$name.exe", 'resources/app.asar') {
+        $file = [System.IO.Path]::GetFullPath($part, $unpacked)
+        # Count case and path aliases that would overwrite the same Windows file.
+        $entries = @($archive.Entries | Where-Object {
+            [System.IO.Path]::GetFullPath($_.FullName, $unpacked) -ieq $file
+        })
+        if ($entries.Count -ne 1 -or $entries[0].FullName -cne $part) {
+            throw "Expected exactly one canonical $part in $zip."
+        }
+        $stream = $entries[0].Open()
+        try { $zipHash = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
+        finally { $stream.Dispose() }
+        if ($zipHash -ne (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash) {
+            throw "Portable ZIP entry $part differs from $file."
+        }
+        Write-Host "Portable ZIP matches $part (SHA256 $zipHash)."
     }
-    $stream = $entries[0].Open()
-    try { $zipHash = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
-    finally { $stream.Dispose() }
 } finally { $archive.Dispose() }
-
-if ($zipHash -ne (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash) {
-    throw "Portable ZIP executable differs from $exe."
-}
-Write-Host "Portable ZIP matches the checked executable (SHA256 $zipHash)."

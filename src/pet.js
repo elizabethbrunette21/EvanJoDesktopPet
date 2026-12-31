@@ -279,6 +279,7 @@ try {
   loaded = true; status.hidden = true; pet.dataset.ready = 'true';
   window.petDiagnostics = { resetTiming: () => { for (const values of [drawTimes, frameTimes, stepTimes, hitTimes]) values.length = 0; }, snapshot: () => ({ state: behavior.current, renderState: pet.dataset.renderState, elapsed: behavior.elapsed, frames: player.frames,
     gaze: attention.gaze, flow: drape.offset, response: behavior.response?.phase ?? null, resting: behavior.resting, obscured: settings.obscured,
+    duration: behavior.duration, resumeElapsed: behavior.response?.resume?.elapsed ?? null,
     ready: loaded, sheets: player.sheets.size, paused: behavior.paused, reduced: behavior.reduced, visible: settings.visible, clock,
     movementStyle: settings.movementStyle, observingMovement: settings.observingMovement, manualWalking: settings.manualWalking, passthrough,
     renderFacing: -player.lastSample?.direction, grabAmount: player.lastSample?.travel.grabAmount ?? 0,
