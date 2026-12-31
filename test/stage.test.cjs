@@ -29,9 +29,14 @@ async function desktop() {
     constructor({x,y,width,height}) {
       super();
       this.frame = {x,y,width,height};
+      this.cancellations = 0;
       this.webContents = Object.assign(new EventEmitter(), {
         mainFrame: {}, isDestroyed: () => false, setWindowOpenHandler() {}, debugger: { attach() {} },
-        send: (key,value) => { if (key === 'pet:cursor') this.cursor = value; }
+        send: (key,value) => {
+          if (key === 'pet:cursor') this.cursor = value;
+          if (key === 'pet:settings') this.motion = value.motion;
+          if (key === 'pet:drag-cancelled') this.cancellations++;
+        }
       });
     }
     isDestroyed() { return false; }
@@ -100,6 +105,125 @@ test('同屏移动和避让只看角色位置，透明工作区与阅读窗口�
   d.setProtectedRects([primary]);
   assert.equal(d.win.opacity,0);
   assert.deepEqual(d.moves,[]);
+});
+
+test('跨屏拖动保持抓取点，松手补上最后一次移动事件之后的位移', async () => {
+  const d = await desktop();
+  d.movePetWindow(380,200);
+  d.hover({x:480,y:344});
+  d.send('pet:drag-start');
+  d.hover({x:497,y:353});
+  d.send('pet:drag-move');
+  assert.deepEqual({...d.petBounds()},{x:397,y:209,width:208,height:256});
+  d.hover({x:-620,y:96});
+  d.send('pet:drag-move');
+  assert.deepEqual({...d.petBounds()},{x:-720,y:-48,width:208,height:256});
+  d.hover({x:-744,y:65});
+  d.send('pet:drag-end',true);
+  assert.deepEqual({...d.petBounds()},{x:-844,y:-79,width:208,height:256});
+  assert.deepEqual([d.win.motion.localX,d.win.motion.localY],[595,141]);
+  assert.deepEqual(d.moves,[left]);
+});
+
+test('抓点越过屏幕接缝就切屏，两边都保留完整角色', async () => {
+  const d = await desktop();
+  d.movePetWindow(-208,150);
+  d.hover({x:-104,y:300});
+  d.send('pet:drag-start');
+  d.hover({x:4,y:300});
+  d.send('pet:drag-move');
+  assert.equal(d.petBounds().x,0);
+  d.hover({x:-4,y:300});
+  d.send('pet:drag-end',true);
+  assert.equal(d.petBounds().x,-208);
+  assert.deepEqual(d.moves,[left,primary,left]);
+});
+
+test('系统自行调整透明窗后按实际工作区复位，重复通知不会抖动', async () => {
+  const d = await desktop();
+  const before = d.petBounds();
+  d.win.frame.y += 80;
+  d.win.frame.width -= 32;
+  d.screen.emit('display-metrics-changed');
+  d.screen.emit('display-metrics-changed');
+  assert.deepEqual(d.moves,[primary]);
+  assert.deepEqual(d.petBounds(),before);
+});
+
+test('普通点击保留行走小数坐标，取消拖动时不追随其他窗口里的鼠标', async () => {
+  const d = await desktop();
+  d.movePetWindow(300,200);
+  d.action('walk');
+  const start = d.step(true);
+  assert.notEqual(start.offsetX,0);
+  d.hover({x:400,y:320});
+  d.send('pet:drag-start');
+  d.hover({x:403,y:321});
+  d.send('pet:drag-end');
+  assert.deepEqual([d.motion.x,d.motion.y],[start.x,start.y]);
+  assert.equal(d.settings.manualWalking,true);
+  d.send('pet:drag-start');
+  d.hover({x:423,y:331});
+  d.send('pet:drag-move');
+  assert.equal(d.settings.manualWalking,false);
+  d.hover({x:-700,y:180});
+  d.send('pet:drag-end',false);
+  d.send('pet:drag-end',true);
+  assert.deepEqual({...d.petBounds()},{x:320,y:210,width:208,height:256});
+  assert.deepEqual(d.moves,[]);
+});
+
+for (const event of ['blur','unresponsive']) {
+  test(event + ' 中断拖动时通知渲染端，恢复窗口保护并忽略迟到事件', async () => {
+    const d = await desktop();
+    d.movePetWindow(300,200);
+    d.hover({x:400,y:320});
+    d.send('pet:drag-start');
+    d.hover({x:420,y:340});
+    d.send('pet:drag-move');
+    const held = d.petBounds();
+    d.setProtectedRects([primary]);
+    assert.equal(d.getAutoHidden(),false);
+    assert.equal(d.win.ignoring,false);
+    d.hover({x:-600,y:90});
+    d.win.emit(event);
+    assert.equal(d.getAutoHidden(),true);
+    assert.equal(d.win.opacity,0);
+    assert.equal(d.win.ignoring,true);
+    d.send('pet:drag-move');
+    d.send('pet:drag-end',true);
+    assert.deepEqual(d.petBounds(),held);
+    assert.deepEqual(d.moves,[]);
+    assert.equal(d.win.cancellations,1);
+    d.setProtectedRects([]);
+    d.hover({x:420,y:340});
+    d.send('pet:passthrough',false);
+    if (event === 'unresponsive') {
+      assert.equal(d.win.ignoring,true);
+      d.win.emit('responsive');
+      d.hover({x:420,y:340});
+    }
+    assert.equal(d.win.ignoring,false);
+  });
+}
+
+test('切换角色大小固定落脚点，显示缩放使工作区缩小时只重设一次原生窗', async () => {
+  const d = await desktop();
+  d.movePetWindow(1150,640);
+  for (const [scale,width,height] of [[.75,160,204],[1.25,256,308],[1,208,256]]) {
+    d.change({scale});
+    const pet = d.petBounds();
+    assert.deepEqual([pet.width,pet.height],[width,height]);
+    assert.deepEqual([pet.x+width/2,pet.y+height],[1254,896]);
+    assert.deepEqual([d.win.motion.localX,d.win.motion.localY],[pet.x,pet.y-primary.y]);
+  }
+  assert.deepEqual(d.moves,[]);
+  const workArea = {x:0,y:30,width:1280,height:720};
+  d.screen.getDisplayNearestPoint = () => ({workArea:{...workArea},scaleFactor:1.25});
+  for (let i=0; i<2; i++) d.screen.emit('display-metrics-changed');
+  assert.deepEqual(d.moves,[workArea]);
+  assert.deepEqual({...d.petBounds()},{x:1072,y:494,width:208,height:256});
+  assert.deepEqual([d.win.motion.localX,d.win.motion.localY],[1072,464]);
 });
 
 test('渲染端停在可点状态时，鼠标一离开角色主进程就恢复穿透', async () => {

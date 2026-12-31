@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { isDeepStrictEqual } = require('node:util');
 const { SIZE } = require('./position.cjs');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 module.exports = async ({ win, app, openSettings, preferencesFile, action, change, settings, hidePet, showPet, motion, screen, setReducedMotion, movePetWindow, petBounds, getPassthrough, setCursorPoint,
@@ -82,13 +83,25 @@ module.exports = async ({ win, app, openSettings, preferencesFile, action, chang
     assert.equal((await snapshot()).state,'idle','A click response must return to quiet idle');
     await delay(400);assert.deepEqual(petBounds(),quietPosition);
     assert.notEqual((await snapshot()).renderState,'walk','Stationary companion must not keep stepping in place');
-    const workspace = nativeFrame();
-    // The screen's physical edges may fall between DIPs. Measure the CSS
-    // viewport independently, then require both readings to stay constant.
-    const [workWidth,workHeight] = await evaluate('[innerWidth,innerHeight]');
+    let workspace, workWidth, workHeight, workArea;
+    const display = () => screen.getDisplayMatching(petBounds());
+    const displayId = display().id;
+    // Dock / taskbar changes are external. Never rebase on a window resize alone.
+    // At fractional DPI a screen edge may lie between two logical pixels.
     const edge = Number.isInteger(deviceScale) ? 0 : 1;
-    assert.ok(Math.abs(workWidth-workspace.content.width) <= edge &&
-      Math.abs(workHeight-workspace.content.height) <= edge, 'Viewport must cover the work area');
+    const syncWorkspace = async () => {
+      const current = display();
+      assert.equal(current.id,displayId,'Pet moved to another display');
+      if (isDeepStrictEqual(current.workArea,workArea)) return;
+      if (workArea) console.log('System work area changed:',workArea,current.workArea);
+      workArea = current.workArea;
+      workspace = nativeFrame();
+      for (const key of ['x','y','width','height'])
+        assert.ok(Math.abs(workspace.bounds[key]-workArea[key]) <= edge,'Window must match work area ' + key);
+      [workWidth,workHeight] = await evaluate('[innerWidth,innerHeight]');
+      assert.ok(Math.abs(workWidth-workspace.content.width) <= edge &&
+        Math.abs(workHeight-workspace.content.height) <= edge, 'Viewport must cover the work area');
+    };
     const readLayout = `(() => {
       const main = document.querySelector('main'), sprite = document.querySelector('#sprite');
       const m = main.getBoundingClientRect(), s = sprite.getBoundingClientRect();
@@ -100,6 +113,7 @@ module.exports = async ({ win, app, openSettings, preferencesFile, action, chang
       [width,height,8,48,width-16,height-48].forEach((value,i) => near(rects[i],value,'Pet layout field ' + i));
     };
     const checkSize = async (stage, {width,height}) => {
+      await syncWorkspace();
       const layout = await evaluate(readLayout), bounds = petBounds();
       console.log(stage, JSON.stringify({workspace, bounds, layout}));
       assert.deepEqual(nativeFrame(),workspace,'The native work area must remain fixed');
@@ -278,22 +292,30 @@ module.exports = async ({ win, app, openSettings, preferencesFile, action, chang
     // A movement reply may already be ahead of the last canvas draw. Compare each
     // rendered transform to the position that supplied its pose in the same frame.
     change({observingMovement:true}); action('walk'); await delay(650);
-    await evaluate('window.petDiagnostics.resetTiming()');
-    resetMotionDiagnostics();
     const frameChanges = [], trackFrame = () => frameChanges.push(nativeFrame());
-    win.on('move',trackFrame); win.on('resize',trackFrame);
-    let samples;
-    try {
-      samples = await evaluate(`new Promise(resolve => {
-        const samples = []; const sample = () => {
-          samples.push({...window.petDiagnostics.snapshot(),layout:${readLayout}, origin:[screenX,screenY]});
-          if (samples.length === 240) resolve(samples); else requestAnimationFrame(sample);
-        }; requestAnimationFrame(sample);
-      })`);
-    } finally {
-      win.off('move',trackFrame); win.off('resize',trackFrame);
-      change({observingMovement:false});
+    let samples, walkArea;
+    for (let attempt=0; attempt<3; attempt++) {
+      await syncWorkspace();
+      walkArea = workArea;
+      await evaluate('window.petDiagnostics.resetTiming()');
+      resetMotionDiagnostics();
+      frameChanges.length = 0;
+      win.on('move',trackFrame); win.on('resize',trackFrame);
+      try {
+        samples = await evaluate(`new Promise(resolve => {
+          const samples = []; const sample = () => {
+            samples.push({...window.petDiagnostics.snapshot(),layout:${readLayout}, origin:[screenX,screenY]});
+            if (samples.length === 240) resolve(samples); else requestAnimationFrame(sample);
+          }; requestAnimationFrame(sample);
+        })`);
+      } finally {
+        win.off('move',trackFrame); win.off('resize',trackFrame);
+      }
+      if (isDeepStrictEqual(display().workArea,walkArea)) break;
     }
+    change({observingMovement:false});
+    assert.deepEqual(display().workArea,walkArea,'Need 240 consecutive frames on a stable desktop');
+    assert.deepEqual(nativeFrame(),workspace,'Native workspace moved during walking');
     const {stepCalls,nativeMoves} = getMotionDiagnostics();
     assert.ok(stepCalls > 0,'No motion steps during the walk');
     assert.equal(nativeMoves,0,'Walking must not reposition the native window');
@@ -330,15 +352,20 @@ module.exports = async ({ win, app, openSettings, preferencesFile, action, chang
       assert.ok(Math.abs(samples[i].motion.offsetY) <= .5);
     }
     await checkSize('Pet size after movement:', SIZE);
-    const mouseInput = async (type,x,y,buttons) => {
-      const rect = await mainRect();
+    const mouseInput = async (type,x,y,buttons,anchor) => {
+      const rect = anchor ?? await mainRect();
+      const point = { x:Math.round(rect.x+x), y:Math.round(rect.y+y) };
+      // CDP dispatches to Chromium only. Feed the same desktop point to the host.
+      const origin = win.getContentBounds();
+      setCursorPoint({x:origin.x+point.x,y:origin.y+point.y});
       return win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {
-        type,x:rect.x+x,y:rect.y+y,button:'left',buttons,clickCount:1
+        type,...point,button:'left',buttons,clickCount:1
       });
     };
     const clickPet = async () => {
-      await mouseInput('mousePressed', 104, 155, 1);
-      await mouseInput('mouseReleased', 104, 155, 0);
+      const anchor = await mainRect();
+      await mouseInput('mousePressed', 104, 155, 1, anchor);
+      await mouseInput('mouseReleased', 104, 155, 0, anchor);
     };
     const bubbleVisible = () => evaluate("!document.querySelector('#bubble').hidden");
     const waitResponse = async phase => {
@@ -395,21 +422,85 @@ module.exports = async ({ win, app, openSettings, preferencesFile, action, chang
     action('walk');
     for(let i=0;i<20&&(await snapshot()).motion.speed<=.5;i++)await delay(30);
     assert.ok((await snapshot()).motion.speed>.5,'Pickup check must interrupt a moving pet');
-    await mouseInput('mousePressed',130,180,1);
-    await delay(150); const heldPosition = petBounds();
+    const anchor = await mainRect();
+    // The injected drag must not intercept the user's physical mouse. Check
+    // the host's hit policy, then isolate native input while CDP owns the press.
+    const press = async rect => {
+      await mouseInput('mousePressed',130,180,1,rect);
+      for (let i=0; i<20 && getPassthrough(); i++) await delay(10);
+      assert.equal(getPassthrough(),false,'Press must hold the pet');
+      win.setIgnoreMouseEvents(true);
+    };
+    const release = async (x,y,rect) => {
+      await mouseInput('mouseReleased',x,y,0,rect);
+      win.setIgnoreMouseEvents(getPassthrough());
+    };
+    await press(anchor);
+    await delay(100); const heldPosition = petBounds();
     assert.equal((await snapshot()).motion.speed, 0); assert.ok(Math.abs((await snapshot()).motion.offsetX) <= .5, 'Pressing must preserve fractional registration');
     await delay(150); assert.deepEqual(petBounds(), heldPosition);
-    await mouseInput('mouseMoved',147,189,1);
+    const dragArea = screen.getDisplayMatching(heldPosition).workArea;
+    const sx = heldPosition.x < dragArea.x + (dragArea.width - SIZE.width)/2 ? 1 : -1;
+    const sy = heldPosition.y < dragArea.y + (dragArea.height - SIZE.height)/2 ? 1 : -1;
+    const checkDrag = async (dx,dy) => {
+      const expected = { ...heldPosition, x:heldPosition.x+sx*dx, y:heldPosition.y+sy*dy };
+      // The pose can already be active while the main-process position update
+      // is still in flight. Wait for both the host and the CSS transform.
+      let rect, origin;
+      for (let i=0; i<20; i++) {
+        rect = await mainRect();
+        origin = win.getContentBounds();
+        if (isDeepStrictEqual(petBounds(),expected) && Math.abs(origin.x+rect.x-expected.x)<.001 &&
+            Math.abs(origin.y+rect.y-expected.y)<.001) break;
+        await delay(15);
+      }
+      assert.deepEqual(petBounds(),expected,'Desktop drag displacement must match the cursor');
+      near(origin.x+rect.x,expected.x,'Visible drag x');
+      near(origin.y+rect.y,expected.y,'Visible drag y');
+    };
+    // A different pointer must not move or release the held pet.
+    await evaluate(`for (const type of ['pointermove','pointerup','pointercancel','lostpointercapture'])
+      document.querySelector('#pet').dispatchEvent(new PointerEvent(type,{pointerId:999,buttons:1,screenX:-1000}))`);
+    assert.notEqual((await snapshot()).state,'dragged');
+    await mouseInput('mouseMoved',130+sx*17,180+sy*9,1,anchor);
     for(let i=0;i<20&&(await snapshot()).renderState!=='dragged';i++)await delay(30);
     assert.equal((await snapshot()).renderState,'dragged','A held pointer crossing the drag threshold must use the grab pose');
     for(let i=0;i<20&&(await snapshot()).grabAmount<1;i++)await delay(30);
     assert.equal((await snapshot()).grabAmount,1,'Holding the pointer must complete the pickup');
+    await checkDrag(17,9);
     fs.writeFileSync(path.join(captureDir,'grabbed-live.png'),await capturePet());
-    await mouseInput('mouseReleased',147,189,0);
+    await release(130+sx*22,180+sy*13,anchor);
     for(let i=0;i<20&&(await snapshot()).grabAmount>0;i++)await delay(30);
     const released = await snapshot();
     assert.equal(released.grabAmount,0,'Released pet must settle at its standing height');
     assert.equal(released.renderState,'idle');
+    assert.equal(released.response,null,'A drag must not also trigger a greeting');
+    await checkDrag(22,13);
+    const droppedPosition = petBounds();
+    console.log('Pickup and drop passed:', JSON.stringify({heldPosition,dropped:droppedPosition}));
+    // Cancel in the native process. The renderer must give up pointer capture
+    // and ignore both a late move and the click synthesized on mouse-up.
+    const nextAnchor = await mainRect();
+    await press(nextAnchor);
+    await mouseInput('mouseMoved',130-sx*12,180-sy*8,1,nextAnchor);
+    for (let i=0;i<20 && (await snapshot()).state!=='dragged';i++) await delay(30);
+    assert.equal((await snapshot()).state,'dragged');
+    await checkDrag(10,5);
+    win.emit('unresponsive');
+    assert.equal(getPassthrough(),true);
+    win.emit('responsive');
+    for (let i=0;i<20 && (await snapshot()).state!=='idle';i++) await delay(30);
+    assert.equal((await snapshot()).state,'idle','An interrupted grab must end');
+    await mouseInput('mouseMoved',130,180,1,nextAnchor);
+    await release(130,180,nextAnchor);
+    await delay(100);
+    await checkDrag(10,5);
+    assert.equal((await snapshot()).response,null,'A cancelled grab must not trigger a click');
+    const flick = await mainRect();
+    await press(flick);
+    await release(130+sx*12,180+sy*8,flick);
+    await checkDrag(22,13);
+    assert.equal((await snapshot()).response,null,'A flick without a move event must not greet');
     action('walk'); await delay(150);
     change({ paused: true }); await delay(100);
     const frozen = await evaluate("document.querySelector('#sprite').toDataURL()");
@@ -419,8 +510,8 @@ module.exports = async ({ win, app, openSettings, preferencesFile, action, chang
     change({ paused: false });
     const area = screen.getDisplayMatching(petBounds()).workArea;
     for(const sample of samples) {
-      assert.ok(sample.motion.x>=area.x-.5&&sample.motion.x<=area.x+area.width-SIZE.width+.5&&
-        sample.motion.y>=area.y-.5&&sample.motion.y<=area.y+area.height-SIZE.height+.5,
+      assert.ok(sample.motion.x>=walkArea.x-.5&&sample.motion.x<=walkArea.x+walkArea.width-SIZE.width+.5&&
+        sample.motion.y>=walkArea.y-.5&&sample.motion.y<=walkArea.y+walkArea.height-SIZE.height+.5,
         'Two-dimensional roaming must stay on the current display');
     }
     movePetWindow(area.x + Math.max(0, area.width - SIZE.width) - 1, petBounds().y);
@@ -630,6 +721,7 @@ module.exports = async ({ win, app, openSettings, preferencesFile, action, chang
     await waitForFrames(quiet.frames, 'Animation did not resume after reduced motion');
     // Emulate moving the same loaded renderer between low, fractional and high-DPI screens.
     for (const scale of [1, 1.25, 1.5, 2, 1]) {
+      await syncWorkspace();
       await win.webContents.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {
         width:workWidth, height:workHeight, deviceScaleFactor:scale, mobile:false, dontSetVisibleSize:true
       });

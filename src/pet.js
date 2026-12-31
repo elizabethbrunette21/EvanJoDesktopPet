@@ -156,7 +156,7 @@ function dragReply(key) {
   dragLineUntil = clock + 1.55;
 }
 pet.addEventListener('pointerdown', event => {
-  if (event.button !== 0) return;
+  if (pointer || !event.isPrimary || event.button !== 0) return;
   skipClick = !!behavior.response;
   if (!skipClick) invalidateFrame();
   pointer = { id: event.pointerId, x: event.screenX, y: event.screenY, walking: player.lastSample?.state === 'walk' }; moved = false;
@@ -164,8 +164,7 @@ pet.addEventListener('pointerdown', event => {
   updatePassthrough();
   syncLoop();
 });
-pet.addEventListener('pointermove', event => {
-  if (!pointer) return;
+function updateDrag(event) {
   if (!moved && Math.hypot(event.screenX - pointer.x, event.screenY - pointer.y) > 4) {
     moved = true;
     if (!settings.resting) {
@@ -182,11 +181,19 @@ pet.addEventListener('pointermove', event => {
     pointer.lastX = event.screenX;
     window.evan.dragMove();
   }
+}
+pet.addEventListener('pointermove', event => {
+  if (event.pointerId !== pointer?.id) return;
+  if (!(event.buttons & 1)) return finishDrag(true);
+  updateDrag(event);
 });
-function finishDrag(cancelled = false) {
+function finishDrag(cancelled = false, notify = true) {
   if (!pointer) return;
   if (moved || !skipClick) invalidateFrame();
-  pointer = null; window.evan.dragEnd();
+  const { id } = pointer;
+  pointer = null;
+  if (cancelled && pet.hasPointerCapture(id)) pet.releasePointerCapture(id);
+  if (notify) window.evan.dragEnd(moved && !cancelled);
   if (moved && grab?.held) {
     grab = { from: grabAmountAt(grab, clock), start: clock, held: false };
     if (!settings.resting) {
@@ -198,11 +205,21 @@ function finishDrag(cancelled = false) {
   if (cancelled) moved = true;
   updatePassthrough(); syncLoop();
 }
-pet.addEventListener('pointerup', () => finishDrag());
-pet.addEventListener('pointercancel', () => finishDrag(true));
-pet.addEventListener('lostpointercapture', () => finishDrag(true));
+for (const type of ['pointerup','pointercancel','lostpointercapture']) {
+  pet.addEventListener(type, event => {
+    if (event.pointerId !== pointer?.id) return;
+    // A quick flick can cross the threshold without an intervening move event.
+    if (type === 'pointerup' && !moved) updateDrag(event);
+    finishDrag(type !== 'pointerup');
+  });
+}
 window.addEventListener('blur', () => finishDrag(true));
-pet.addEventListener('click', () => { if (!moved && !skipClick) greet(); moved = skipClick = false; });
+window.evan.onDragCancelled(() => finishDrag(true, false));
+pet.addEventListener('click', () => {
+  if (pointer) return;
+  if (!moved && !skipClick) greet();
+  moved = skipClick = false;
+});
 pet.addEventListener('contextmenu', event => { event.preventDefault(); window.evan.menu(); });
 window.evan.onCursor(point => { mouse = point; updatePassthrough(); });
 window.evan.onSettings(value => {

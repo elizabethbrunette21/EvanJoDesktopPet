@@ -11,7 +11,7 @@
 已配置 Developer ID Application 和 Xcode 开发者账号时，可以把签名和公证分开。以下示例用一个新的构建目录，保留之前的归档和安装包。
 
 ```sh
-out=dist/companion-0.2.3
+out=dist/companion-0.2.4
 npm run release:mac -- --config.directories.output="$out" --config.mac.notarize=false
 python3 scripts/prepare-mac-archive.py "$out/mac-universal/Evan.app" "$out/xcode"
 ```
@@ -29,8 +29,8 @@ xcodebuild -exportArchive -archivePath "$out/xcode/Evan.xcarchive" \
 
 ## Windows x64
 
-- 安装版：打开 `dist/` 中的 `Evan Setup 0.2.3.exe`，按向导选择安装目录。
-- 免安装版：把 `Evan-0.2.3-win.zip` 完整解压到一个文件夹，再打开里面的 `Evan.exe`。不要只从 ZIP 中单独取出 EXE，旁边的资源文件需要一起保留。
+- 安装版：打开 `dist/` 中的 `Evan Setup 0.2.4.exe`，按向导选择安装目录。
+- 免安装版：把 `Evan-0.2.4-win.zip` 完整解压到一个文件夹，再打开里面的 `Evan.exe`。不要只从 ZIP 中单独取出 EXE，旁边的资源文件需要一起保留。
 
 分支 CI 生成未签名的 Windows 测试包。Windows 的运行结果须在 Windows 环境单独验证。
 
@@ -56,6 +56,7 @@ GitHub 托管的临时 Windows 环境会从 `6b29fab` 构建 Electron 版 0.1.0 
 
 - 启动后透明显示，大小合适，托盘图标可操作；再次启动能找回已有的小人。
 - 红眼、长发、两枚分开的红蛾眉保持一致，无嘴。只有原有两条圆短腿，翅尖轻动。
+- 按住走动中的角色，先小幅移动再快速松手。检查落点和抓取点一致，没有额外触发点击回应。再次按住拖动，切到其他应用，确认角色放下并让出点击。
 - 在屏幕上连续走动，到边缘减速转向；拖动后能从新位置继续走动。
 - 暂停后画面和位置不变；关闭“偶尔自动散步”后停在原地。
 - 退出并重新打开，位置、大小、活跃度、互动气泡、走动和暂停设置恢复。

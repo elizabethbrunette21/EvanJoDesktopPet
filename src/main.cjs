@@ -115,7 +115,8 @@ if (smoke || compareMovement) {
 }
 const labels = { idle: '站着陪你', blink: '眨眨眼', look: '左右看看', tilt: '歪歪头', listen: '认真听着', wave: '挥挥手', walk: '走一走', sit: '坐下来', sleep: '打个盹', stretch: '伸懒腰', hop: '跳一下', float: '飘起来', dragged: '悬空晃晃', turn: '转身', sign: '举牌子', gong: '敲锣', skullStaff: '拿着骷髅头杆子' };
 let petSize = sizeFor(), panel, stage, origin;
-let cursorOverPet = false;
+let cursorOverPet = false, responsive = true;
+let readCursor = () => screen.getCursorScreenPoint();
 let win, tray, drag, stateFile, preferencesFile, motion, probeProcess;
 let passthrough = false, rendererPassthrough = true, autoHidden = !smoke, probeKnown = smoke, yielding = false;
 let rendererCanAnimate = false;
@@ -182,17 +183,15 @@ function petBounds() {
   return { x: Math.round(motion.x), y: Math.round(motion.y), ...petSize };
 }
 function alignStage(area) {
-  const same = ['x','y','width','height'].every(key => area[key] === stage[key]);
-  if (!same) {
-    stage = area;
-    win.setBounds(stage, false);
-    motionDiagnostics.nativeMoves++;
-  }
+  const current = win.getContentBounds();
+  if (['x','y','width','height'].every(key => area[key] === stage[key] && current[key] === origin[key])) return;
+  stage = area;
+  win.setBounds(stage, false);
+  motionDiagnostics.nativeMoves++;
   // Fractional DPI may round the content origin, especially on a secondary screen.
   origin = win.getContentBounds();
 }
-function movePetWindow(x, y) {
-  const area = screen.getDisplayNearestPoint({ x, y }).workArea;
+function movePetWindow(x, y, area = screen.getDisplayNearestPoint({ x, y }).workArea) {
   alignStage(area);
   motion.reset(clampPosition({x,y}, area, petSize));
   refreshGeometry();
@@ -203,7 +202,7 @@ function motionSnapshot() {
   return { ...snapshot, yielding, localX: snapshot.x - origin.x, localY: snapshot.y - origin.y };
 }
 function applyMousePolicy() {
-  const next = !drag && (!cursorOverPet || autoHidden || yielding || rendererPassthrough);
+  const next = !responsive || (!drag && (!cursorOverPet || autoHidden || yielding || rendererPassthrough));
   if (next !== passthrough) { passthrough = next; win.setIgnoreMouseEvents(next); }
 }
 function refreshAvoidance(area = currentArea()) {
@@ -312,13 +311,28 @@ function repositionPet() {
   refreshGeometry();
   publish(false);
 }
-function finishDesktopDrag() {
+function moveToCursor() {
+  const cursor = readCursor();
+  const x = drag.bounds.x + cursor.x - drag.cursor.x;
+  const y = drag.bounds.y + cursor.y - drag.cursor.y;
+  // At a seam the grab point and the top-left corner can be on different screens.
+  movePetWindow(x, y, screen.getDisplayNearestPoint(cursor).workArea);
+}
+function finishDesktopDrag(drop = false) {
   if (!drag) return;
   const moved = drag.moved;
+  // Mouse-up can arrive beyond the last coalesced move. A cancellation must
+  // never pick up the cursor position in a different app.
+  if (moved && drop) moveToCursor();
   drag = null;
   if (moved) { refreshGeometry(); savePosition(); }
   else refreshAvoidance();
   publish(false);
+}
+function cancelDesktopDrag() {
+  if (!drag) return;
+  finishDesktopDrag();
+  win.webContents.send('pet:drag-cancelled');
 }
 function showPet() {
   settings.visible=true;
@@ -327,6 +341,7 @@ function showPet() {
 }
 function hidePet() {
   stopWalking();settings.visible=false;
+  cancelDesktopDrag();
   refreshAvoidance();win.hide();publish(false);
 }
 function previewWalk() {
@@ -462,19 +477,18 @@ else {
     if (process.platform === 'darwin') { app.dock.hide(); win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); }
     for (const [channel, handler] of Object.entries({
       'pet:drag-start': () => {
+        if (drag || !responsive || !settings.visible) return;
         stopWalking();
-        drag = { cursor: screen.getCursorScreenPoint(), bounds: petBounds() };
-        refreshAvoidance(); passthrough = false; win.setIgnoreMouseEvents(false);publish(false);
+        drag = { cursor: readCursor(), bounds: petBounds() };
+        refreshAvoidance(); publish(false);
       },
       'pet:drag-move': () => {
         if (!drag) return;
         if (!drag.moved && settings.manualWalking) change({ manualWalking: false });
         drag.moved = true;
-        const cursor = screen.getCursorScreenPoint();
-        const point = keepVisible({ x: drag.bounds.x + cursor.x - drag.cursor.x, y: drag.bounds.y + cursor.y - drag.cursor.y });
-        movePetWindow(point.x, point.y); publish(false);
+        moveToCursor(); publish(false);
       },
-      'pet:drag-end': finishDesktopDrag,
+      'pet:drag-end': (_event, drop) => finishDesktopDrag(drop === true),
       'pet:passthrough': (_event, value) => {
         if (typeof value === 'boolean') { rendererPassthrough = value; applyMousePolicy(); }
       },
@@ -506,30 +520,34 @@ else {
     screen.on('display-added', refreshDisplays);
     screen.on('display-removed', refreshDisplays);
     screen.on('display-metrics-changed', refreshDisplays);
-    function releaseInput() {
+    win.on('unresponsive', () => {
+      responsive = false;
+      cancelDesktopDrag();
+      applyMousePolicy();
+    });
+    win.on('responsive', () => { responsive = true; applyMousePolicy(); });
+    win.webContents.on('render-process-gone', () => {
       drag = null;
       rendererPassthrough = true;
-      applyMousePolicy();
-    }
-    win.on('unresponsive', releaseInput);
-    win.webContents.on('render-process-gone',()=>{releaseInput();rendererCanAnimate=false;stopWalking();refreshAvoidance();});
+      rendererCanAnimate = false;
+      stopWalking(); refreshAvoidance();
+    });
     win.on('show', () => {settings.visible=true;refreshAvoidance();publish(false);});
     win.on('hide', () => {
       // macOS also emits hide when merely occluded; keep the animation ready to reappear.
       if (process.platform !== 'darwin' || app.isHidden() || win.isMinimized()) {
-        settings.visible=false;refreshAvoidance();publish(false);
+        settings.visible=false;cancelDesktopDrag();refreshAvoidance();publish(false);
       }
     });
-    win.on('blur', finishDesktopDrag);
+    win.on('blur', cancelDesktopDrag);
     win.on('close', () => { savePosition(); panel?.close(); });
     await win.loadFile(path.join(__dirname, 'index.html'));
-    let readCursor = () => screen.getCursorScreenPoint();
     let lastCursorX, lastCursorY;
     // Hover must still reach the pixel hit test when the native window ignores mouse events.
     let cursorTimer;
     function pollCursor() {
       let point = null;
-      if (settings.visible && !autoHidden && !yielding && !drag) {
+      if (responsive && settings.visible && !autoHidden && !yielding && !drag) {
         const cursor = readCursor(), bounds = petBounds();
         const x = cursor.x - bounds.x, y = cursor.y - bounds.y;
         if (x >= 0 && y >= 0 && x < bounds.width && y < bounds.height)
