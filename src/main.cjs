@@ -116,7 +116,6 @@ if (smoke || compareMovement) {
 const labels = { idle: '站着陪你', blink: '眨眨眼', look: '左右看看', tilt: '歪歪头', listen: '认真听着', wave: '挥挥手', walk: '走一走', sit: '坐下来', sleep: '打个盹', stretch: '伸懒腰', hop: '跳一下', float: '飘起来', dragged: '悬空晃晃', turn: '转身', sign: '举牌子', gong: '敲锣', skullStaff: '拿着骷髅头杆子' };
 let petSize = sizeFor(), panel, stage, origin;
 let cursorOverPet = false, responsive = true;
-let readCursor = () => screen.getCursorScreenPoint();
 let win, tray, drag, stateFile, preferencesFile, motion, probeProcess;
 let passthrough = false, rendererPassthrough = true, autoHidden = !smoke, probeKnown = smoke, yielding = false;
 let rendererCanAnimate = false;
@@ -311,19 +310,20 @@ function repositionPet() {
   refreshGeometry();
   publish(false);
 }
-function moveToCursor() {
-  const cursor = readCursor();
+// Use the event's desktop position. Sampling the live mouse here can make a
+// queued press and its first move indistinguishable, especially on a busy host.
+function moveToCursor(cursor) {
   const x = drag.bounds.x + cursor.x - drag.cursor.x;
   const y = drag.bounds.y + cursor.y - drag.cursor.y;
   // At a seam the grab point and the top-left corner can be on different screens.
   movePetWindow(x, y, screen.getDisplayNearestPoint(cursor).workArea);
 }
-function finishDesktopDrag(drop = false) {
+function finishDesktopDrag(drop) {
   if (!drag) return;
   const moved = drag.moved;
   // Mouse-up can arrive beyond the last coalesced move. A cancellation must
   // never pick up the cursor position in a different app.
-  if (moved && drop) moveToCursor();
+  if (moved && validPosition(drop)) moveToCursor(drop);
   drag = null;
   if (moved) { refreshGeometry(); savePosition(); }
   else refreshAvoidance();
@@ -476,19 +476,19 @@ else {
     win.webContents.on('will-navigate', event => event.preventDefault());
     if (process.platform === 'darwin') { app.dock.hide(); win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); }
     for (const [channel, handler] of Object.entries({
-      'pet:drag-start': () => {
-        if (drag || !responsive || !settings.visible) return;
+      'pet:drag-start': (_event, cursor) => {
+        if (drag || !responsive || !settings.visible || !validPosition(cursor)) return;
         stopWalking();
-        drag = { cursor: readCursor(), bounds: petBounds() };
+        drag = { cursor, bounds: petBounds() };
         refreshAvoidance(); publish(false);
       },
-      'pet:drag-move': () => {
-        if (!drag) return;
+      'pet:drag-move': (_event, cursor) => {
+        if (!drag || !validPosition(cursor)) return;
         if (!drag.moved && settings.manualWalking) change({ manualWalking: false });
         drag.moved = true;
-        moveToCursor(); publish(false);
+        moveToCursor(cursor); publish(false);
       },
-      'pet:drag-end': (_event, drop) => finishDesktopDrag(drop === true),
+      'pet:drag-end': (_event, drop) => finishDesktopDrag(drop),
       'pet:passthrough': (_event, value) => {
         if (typeof value === 'boolean') { rendererPassthrough = value; applyMousePolicy(); }
       },
@@ -542,6 +542,7 @@ else {
     win.on('blur', cancelDesktopDrag);
     win.on('close', () => { savePosition(); panel?.close(); });
     await win.loadFile(path.join(__dirname, 'index.html'));
+    let readCursor = () => screen.getCursorScreenPoint();
     let lastCursorX, lastCursorY;
     // Hover must still reach the pixel hit test when the native window ignores mouse events.
     let cursorTimer;

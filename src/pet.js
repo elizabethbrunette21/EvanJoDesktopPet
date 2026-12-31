@@ -155,12 +155,15 @@ function dragReply(key) {
   bubble.textContent = book.take(key)[1];
   dragLineUntil = clock + 1.55;
 }
+function desktopPoint(event) {
+  return { x: Math.round(event.screenX), y: Math.round(event.screenY) };
+}
 pet.addEventListener('pointerdown', event => {
   if (pointer || !event.isPrimary || event.button !== 0) return;
   skipClick = !!behavior.response;
   if (!skipClick) invalidateFrame();
   pointer = { id: event.pointerId, x: event.screenX, y: event.screenY, walking: player.lastSample?.state === 'walk' }; moved = false;
-  pet.setPointerCapture(event.pointerId); window.evan.dragStart(); travel = { ...travel, speed: 0, turning: false };
+  pet.setPointerCapture(event.pointerId); window.evan.dragStart(desktopPoint(event)); travel = { ...travel, speed: 0, turning: false };
   updatePassthrough();
   syncLoop();
 });
@@ -179,21 +182,22 @@ function updateDrag(event) {
   if (moved) {
     dragImpulse = Math.max(-1, Math.min(1, (event.screenX - (pointer.lastX ?? pointer.x)) / 18));
     pointer.lastX = event.screenX;
-    window.evan.dragMove();
+    window.evan.dragMove(desktopPoint(event));
   }
 }
 pet.addEventListener('pointermove', event => {
   if (event.pointerId !== pointer?.id) return;
-  if (!(event.buttons & 1)) return finishDrag(true);
+  if (!(event.buttons & 1)) return finishDrag();
   updateDrag(event);
 });
-function finishDrag(cancelled = false, notify = true) {
+function finishDrag(release, notify = true) {
+  const cancelled = !release;
   if (!pointer) return;
   if (moved || !skipClick) invalidateFrame();
   const { id } = pointer;
   pointer = null;
   if (cancelled && pet.hasPointerCapture(id)) pet.releasePointerCapture(id);
-  if (notify) window.evan.dragEnd(moved && !cancelled);
+  if (notify) window.evan.dragEnd(moved && release ? desktopPoint(release) : null);
   if (moved && grab?.held) {
     grab = { from: grabAmountAt(grab, clock), start: clock, held: false };
     if (!settings.resting) {
@@ -210,11 +214,11 @@ for (const type of ['pointerup','pointercancel','lostpointercapture']) {
     if (event.pointerId !== pointer?.id) return;
     // A quick flick can cross the threshold without an intervening move event.
     if (type === 'pointerup' && !moved) updateDrag(event);
-    finishDrag(type !== 'pointerup');
+    finishDrag(type === 'pointerup' ? event : null);
   });
 }
-window.addEventListener('blur', () => finishDrag(true));
-window.evan.onDragCancelled(() => finishDrag(true, false));
+window.addEventListener('blur', () => finishDrag());
+window.evan.onDragCancelled(() => finishDrag(null, false));
 pet.addEventListener('click', () => {
   if (pointer) return;
   if (!moved && !skipClick) greet();

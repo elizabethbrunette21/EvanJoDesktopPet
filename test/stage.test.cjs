@@ -110,16 +110,12 @@ test('同屏移动和避让只看角色位置，透明工作区与阅读窗口�
 test('跨屏拖动保持抓取点，松手补上最后一次移动事件之后的位移', async () => {
   const d = await desktop();
   d.movePetWindow(380,200);
-  d.hover({x:480,y:344});
-  d.send('pet:drag-start');
-  d.hover({x:497,y:353});
-  d.send('pet:drag-move');
+  d.send('pet:drag-start',{x:480,y:344});
+  d.send('pet:drag-move',{x:497,y:353});
   assert.deepEqual({...d.petBounds()},{x:397,y:209,width:208,height:256});
-  d.hover({x:-620,y:96});
-  d.send('pet:drag-move');
+  d.send('pet:drag-move',{x:-620,y:96});
   assert.deepEqual({...d.petBounds()},{x:-720,y:-48,width:208,height:256});
-  d.hover({x:-744,y:65});
-  d.send('pet:drag-end',true);
+  d.send('pet:drag-end',{x:-744,y:65});
   assert.deepEqual({...d.petBounds()},{x:-844,y:-79,width:208,height:256});
   assert.deepEqual([d.win.motion.localX,d.win.motion.localY],[595,141]);
   assert.deepEqual(d.moves,[left]);
@@ -128,13 +124,10 @@ test('跨屏拖动保持抓取点，松手补上最后一次移动事件之后�
 test('抓点越过屏幕接缝就切屏，两边都保留完整角色', async () => {
   const d = await desktop();
   d.movePetWindow(-208,150);
-  d.hover({x:-104,y:300});
-  d.send('pet:drag-start');
-  d.hover({x:4,y:300});
-  d.send('pet:drag-move');
+  d.send('pet:drag-start',{x:-104,y:300});
+  d.send('pet:drag-move',{x:4,y:300});
   assert.equal(d.petBounds().x,0);
-  d.hover({x:-4,y:300});
-  d.send('pet:drag-end',true);
+  d.send('pet:drag-end',{x:-4,y:300});
   assert.equal(d.petBounds().x,-208);
   assert.deepEqual(d.moves,[left,primary,left]);
 });
@@ -150,25 +143,39 @@ test('系统自行调整透明窗后按实际工作区复位，重复通知不�
   assert.deepEqual(d.petBounds(),before);
 });
 
+test('按下和移动排队时仍用各自的事件坐标，忽略不合法的输入', async () => {
+  const d = await desktop();
+  d.movePetWindow(553,320);
+  d.hover({x:695,y:508});
+  d.send('pet:drag-start',{x:NaN,y:500});
+  d.send('pet:drag-move',{x:695,y:508});
+  assert.equal(d.petBounds().x,553);
+  d.send('pet:drag-start',{x:683,y:500});
+  d.send('pet:drag-move',{x:695,y:508});
+  assert.deepEqual([d.petBounds().x,d.petBounds().y],[565,328]);
+  d.send('pet:drag-move',{x:Infinity,y:508});
+  d.hover({x:-900,y:75});
+  d.send('pet:drag-end',{x:700,y:513});
+  assert.deepEqual([d.petBounds().x,d.petBounds().y],[570,333]);
+  assert.deepEqual(d.moves,[]);
+});
+
 test('普通点击保留行走小数坐标，取消拖动时不追随其他窗口里的鼠标', async () => {
   const d = await desktop();
   d.movePetWindow(300,200);
   d.action('walk');
   const start = d.step(true);
   assert.notEqual(start.offsetX,0);
-  d.hover({x:400,y:320});
-  d.send('pet:drag-start');
-  d.hover({x:403,y:321});
-  d.send('pet:drag-end');
+  d.send('pet:drag-start',{x:400,y:320});
+  d.send('pet:drag-end',{x:403,y:321});
   assert.deepEqual([d.motion.x,d.motion.y],[start.x,start.y]);
   assert.equal(d.settings.manualWalking,true);
-  d.send('pet:drag-start');
-  d.hover({x:423,y:331});
-  d.send('pet:drag-move');
+  d.send('pet:drag-start',{x:403,y:321});
+  d.send('pet:drag-move',{x:423,y:331});
   assert.equal(d.settings.manualWalking,false);
   d.hover({x:-700,y:180});
-  d.send('pet:drag-end',false);
-  d.send('pet:drag-end',true);
+  d.send('pet:drag-end',null);
+  d.send('pet:drag-end',{x:-700,y:180});
   assert.deepEqual({...d.petBounds()},{x:320,y:210,width:208,height:256});
   assert.deepEqual(d.moves,[]);
 });
@@ -177,10 +184,8 @@ for (const event of ['blur','unresponsive']) {
   test(event + ' 中断拖动时通知渲染端，恢复窗口保护并忽略迟到事件', async () => {
     const d = await desktop();
     d.movePetWindow(300,200);
-    d.hover({x:400,y:320});
-    d.send('pet:drag-start');
-    d.hover({x:420,y:340});
-    d.send('pet:drag-move');
+    d.send('pet:drag-start',{x:400,y:320});
+    d.send('pet:drag-move',{x:420,y:340});
     const held = d.petBounds();
     d.setProtectedRects([primary]);
     assert.equal(d.getAutoHidden(),false);
@@ -190,8 +195,8 @@ for (const event of ['blur','unresponsive']) {
     assert.equal(d.getAutoHidden(),true);
     assert.equal(d.win.opacity,0);
     assert.equal(d.win.ignoring,true);
-    d.send('pet:drag-move');
-    d.send('pet:drag-end',true);
+    d.send('pet:drag-move',{x:-600,y:90});
+    d.send('pet:drag-end',{x:-600,y:90});
     assert.deepEqual(d.petBounds(),held);
     assert.deepEqual(d.moves,[]);
     assert.equal(d.win.cancellations,1);

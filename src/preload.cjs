@@ -1,9 +1,9 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('evan', {
-  dragStart: () => ipcRenderer.send('pet:drag-start'),
-  dragMove: () => ipcRenderer.send('pet:drag-move'),
-  dragEnd: drop => ipcRenderer.send('pet:drag-end', drop === true),
+  dragStart: point => ipcRenderer.send('pet:drag-start', point),
+  dragMove: point => ipcRenderer.send('pet:drag-move', point),
+  dragEnd: point => ipcRenderer.send('pet:drag-end', point),
   onDragCancelled: callback => ipcRenderer.on('pet:drag-cancelled', () => callback()),
   setPassthrough: (value) => ipcRenderer.send('pet:passthrough', value),
   onCursor: (callback) => ipcRenderer.on('pet:cursor', (_event, point) => callback(point)),

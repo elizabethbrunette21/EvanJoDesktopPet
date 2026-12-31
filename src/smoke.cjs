@@ -355,7 +355,7 @@ module.exports = async ({ win, app, openSettings, preferencesFile, action, chang
     const mouseInput = async (type,x,y,buttons,anchor) => {
       const rect = anchor ?? await mainRect();
       const point = { x:Math.round(rect.x+x), y:Math.round(rect.y+y) };
-      // CDP dispatches to Chromium only. Feed the same desktop point to the host.
+      // CDP dispatches to Chromium only. Keep the host hover probe in sync.
       const origin = win.getContentBounds();
       setCursorPoint({x:origin.x+point.x,y:origin.y+point.y});
       return win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {
@@ -529,7 +529,7 @@ module.exports = async ({ win, app, openSettings, preferencesFile, action, chang
       assert.equal(getAutoHidden(),true);assert.equal(win.getOpacity(),0);assert.equal(getPassthrough(),true);
       await evaluate('window.evan.setPassthrough(false)');await delay(50);
       assert.equal(getPassthrough(),true,'Protected content must stay clickable regardless of renderer hover');
-      await evaluate('window.evan.dragStart()'); await delay(40);
+      await evaluate('window.evan.dragStart({x:screenX+100,y:screenY+150})'); await delay(40);
       assert.equal(win.getOpacity(),1);assert.equal(getPassthrough(),false,'Dragging must remain interactive');
       await evaluate('window.evan.dragEnd()');await delay(40);
       assert.equal(win.getOpacity(),0,'An ordinary click must not exempt the reading window');
@@ -537,7 +537,7 @@ module.exports = async ({ win, app, openSettings, preferencesFile, action, chang
       showPet();await delay(40);
       assert.equal(win.getOpacity(),0,'Tray show must not force the pet over a full reading window');
       win.emit('blur');assert.equal(win.getOpacity(),0,'Returning to typing must never extend a forced reveal');
-      await evaluate('window.evan.dragStart()');await delay(40);
+      await evaluate('window.evan.dragStart({x:screenX+100,y:screenY+150})');await delay(40);
       const dropped=[Math.round(area.x+(area.width-SIZE.width)/2),petBounds().y];
       movePetWindow(...dropped); await evaluate('window.evan.dragEnd()'); await delay(100);
       assert.equal(settings.roaming,true,'A manual drop must preserve the free-roaming preference');
